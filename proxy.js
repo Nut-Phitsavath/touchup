@@ -85,7 +85,7 @@ function startProxy({ targetPort, scriptUrl, port, secure = false }) {
     out.on('error', () => {
       if (res.headersSent) return res.destroy();
       res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end(`Element to Claude: no dev server is answering on port ${targetPort}. Start it, then refresh.`);
+      res.end(`Touchup: no dev server is answering on port ${targetPort}. Start it, then refresh.`);
     });
     res.on('close', () => out.destroy());
     req.pipe(out);

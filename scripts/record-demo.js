@@ -34,7 +34,7 @@ async function mentionsFor(pick) {
 (async () => {
   let resolvePick;
   const picked = new Promise((r) => (resolvePick = r));
-  const handle = createHandler({ pickerJs: fs.readFileSync(path.join(root, 'picker.js')), ports: [], ownPort: () => own, lastFocused: () => 0, log() {}, run: async (kind, pick) => kind === 'pick' && resolvePick(pick.picks[0]), onError() {} });
+  const handle = createHandler({ pickerJs: require(path.join(root, 'pickerSource')), ports: [], ownPort: () => own, lastFocused: () => 0, log() {}, run: async (kind, pick) => kind === 'pick' && resolvePick(pick.picks[0]), onError() {} });
   const ep = http.createServer(handle);
   await new Promise((r) => ep.listen(0, '127.0.0.1', r));
   const own = ep.address().port;

@@ -6,7 +6,7 @@ import { Translated } from './components/Translated'
 import { UtilityList } from './components/Utility'
 
 const checks = [
-  'Click Element to Claude in the status bar. This page opens on port 7473.',
+  'Click Touchup in the status bar. This page opens on port 7473.',
   'Hover: the box and label follow the element. Click a price: Claude gets the price line in ProductCard.jsx, the line in App.jsx where the price is set, and the .price rule in index.css. No file is added to the project.',
   'Click the Overlapping box: Claude gets its line in App.jsx and the .over rule in index.css. Alt+Shift+click it: index.css opens on the .over rule.',
   'Shift+click two product cards: both go in one go.',
@@ -24,7 +24,7 @@ export default function App() {
   return (
     <>
       <header className="header">
-        <strong>Element to Claude: test page</strong>
+        <strong>Touchup: test page</strong>
         <nav>
           <a href="#cards">Cards</a>
           <a href="#tricky">Tricky cases</a>

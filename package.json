@@ -1,8 +1,8 @@
 {
   "name": "element-to-claude",
-  "displayName": "Element to Claude",
-  "description": "Click an element on your localhost page: Claude Code gets its exact source and CSS lines, no screenshot. Alt+click jumps to its text or a CSS value, selected, for quick edits without the chat. For React (Vite, Next.js).",
-  "version": "1.1.0",
+  "displayName": "Touchup: fix your UI on the page",
+  "description": "Click an element on your localhost page to change its words, CSS values or Tailwind classes and save them to your code, or send its exact lines to Claude Code with a note. For React (Vite, Next.js). Formerly Element to Claude.",
+  "version": "1.2.0",
   "publisher": "nut-phitsavath",
   "license": "MIT",
   "icon": "icon.png",
@@ -27,7 +27,10 @@
     "next.js",
     "vite",
     "cursor",
-    "devtools"
+    "devtools",
+    "css",
+    "tailwind",
+    "visual editor"
   ],
   "galleryBanner": {
     "color": "#202124",
@@ -50,11 +53,11 @@
     "commands": [
       {
         "command": "elementToClaude.open",
-        "title": "Element to Claude: Open Dev Server with Picker"
+        "title": "Touchup: Open Dev Server with Picker"
       },
       {
         "command": "elementToClaude.copyScriptTag",
-        "title": "Element to Claude: Copy Script Tag"
+        "title": "Touchup: Copy Script Tag"
       }
     ]
   },

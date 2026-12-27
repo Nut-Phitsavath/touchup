@@ -73,7 +73,7 @@
     <div id="notes" role="dialog" aria-label="Kept notes"></div>
     <div id="dock"><button id="notes-open" type="button" hidden>Notes <i></i></button><button id="toggle" type="button" aria-pressed="false" title="Alt+Shift+X also works. Click, type a note, Enter sends, Shift+Enter keeps it for later. Shift+click to pick several. Alt+click opens the code, Alt+Shift+click its CSS. ↑ or Alt+scroll picks the parent, ↓ goes back.">
       <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M2.5 10v3.5H6"/><path d="M8 8l6 2-2.5 1.5L10 14z" fill="currentColor"/></svg>
-      <span id="toggle-text">Pick for Claude</span>
+      <span id="toggle-text">Touch up</span>
     </button></div>`;
   const $ = (id) => root.getElementById(id);
   const box = $('box');
@@ -750,7 +750,7 @@
   function setPicking(on) {
     picking = on;
     toggle.setAttribute('aria-pressed', String(on));
-    $('toggle-text').textContent = on ? (innerWidth < 480 ? 'Click an element' : 'Click, or Alt+click for code (Esc stops)') : 'Pick for Claude';
+    $('toggle-text').textContent = on ? (innerWidth < 480 ? 'Click an element' : 'Click, or Alt+click for code (Esc stops)') : 'Touch up';
     // Not a style attribute on <html>: this can run before React hydrates, and it would count as a mismatch.
     document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== crosshair).concat(on ? [crosshair] : []);
     report(`picking ${on ? 'on' : 'off'}`);

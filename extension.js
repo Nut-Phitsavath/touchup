@@ -343,7 +343,7 @@ async function addNote(note) {
   const before = await vscode.env.clipboard.readText();
   if (!inClaude()) {
     await vscode.env.clipboard.writeText(note);
-    vscode.window.showInformationMessage('Element to Claude: your note is on the clipboard. Paste it into Claude after the mentions.');
+    vscode.window.showInformationMessage('Touchup: your note is on the clipboard. Paste it into Claude after the mentions.');
     return;
   }
   await vscode.env.clipboard.writeText(` ${note}`);
@@ -746,7 +746,7 @@ const handle = createHandler({
   lastFocused,
   log: (line) => log.appendLine(line),
   run: (kind, pick) => RUN[kind](pick),
-  onError: (err) => vscode.window.showErrorMessage(`Element to Claude: ${err.message}`),
+  onError: (err) => vscode.window.showErrorMessage(`Touchup: ${err.message}`),
 });
 
 function listen(wanted) {
@@ -764,7 +764,7 @@ function listen(wanted) {
 
 function activate(context) {
   focusedAt = vscode.window.state.focused ? Date.now() : 0;
-  log = vscode.window.createOutputChannel('Element to Claude');
+  log = vscode.window.createOutputChannel('Touchup');
   flash = vscode.window.createTextEditorDecorationType({
     backgroundColor: new vscode.ThemeColor('editor.findMatchHighlightBackground'),
     border: '2px solid',
@@ -789,12 +789,12 @@ function activate(context) {
       vscode.window.showInformationMessage('Script tag copied. Add it to your app in dev only.');
     }),
     vscode.commands.registerCommand('elementToClaude.open', () =>
-      openWithPicker().catch((err) => vscode.window.showErrorMessage(`Element to Claude: ${err.message}`)),
+      openWithPicker().catch((err) => vscode.window.showErrorMessage(`Touchup: ${err.message}`)),
     ),
   );
 
   const button = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
-  button.text = '$(inspect) Element to Claude';
+  button.text = '$(inspect) Touchup';
   button.tooltip = 'Open your dev server with the element picker';
   button.command = 'elementToClaude.open';
   context.subscriptions.push(button);

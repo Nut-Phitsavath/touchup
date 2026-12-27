@@ -2,13 +2,15 @@
 
 ## How it works
 
-The extension runs a small local server (a proxy) in front of your dev server and adds `picker.js` to each HTML page on the way through. When you click, the picker reads the framework's dev-mode data, the stylesheet rules that match the element and its short text, then posts them to the extension's own local server (`server.js`). The extension finds the source: on React 19 it reads the element's creation stack and maps it back through the dev server's source maps (`sourcemap.js`; for Next.js Server Components, through Next's compiled files in `.next`). It then @-mentions those lines in Claude Code, or opens them for Alt+click. Pure logic lives in `core.js`, so most of it is testable without VS Code.
+The extension runs a small local server (a proxy) in front of your dev server and adds the page script to each HTML page on the way through. When you click, the picker reads the framework's dev-mode data, the stylesheet rules that match the element and its short text, then posts them to the extension's own local server (`server.js`). The extension finds the source: on React 19 it reads the element's creation stack and maps it back through the dev server's source maps (`sourcemap.js`; for Next.js Server Components, through Next's compiled files in `.next`). It then @-mentions those lines in Claude Code, or opens them for Alt+click. Pure logic lives in `core.js`, so most of it is testable without VS Code.
+
+The page script is `steps.js`, `panel.js` and `picker.js` joined by `pickerSource.js`: `picker.js` is the picking and the notes, `panel.js` the rows that change words, CSS values and classes. The page never names a file. The extension gives every place that may be written an id and keeps its file, position and old text; the page sends back the id and the new value, and nothing is written when the old text isn't there any more. What a value must look like in each kind of file is in `edits.js`.
 
 ## Try it while you develop
 
 1. `cd playground && npm install && npm run dev` (serves on port 5173).
 2. Open this folder in VS Code or Cursor and press **F5**. A second window opens with the extension loaded.
-3. In that window, click **Element to Claude** in the bottom bar and work through the checklist on the page.
+3. In that window, click **Touchup** in the bottom bar and work through the checklist on the page.
 
 ## Tests
 

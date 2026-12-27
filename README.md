@@ -1,6 +1,8 @@
-# Element to Claude
+# Touchup
 
-Click an element on your localhost page and Claude Code gets @-mentions of the exact lines behind it: the JSX that rendered it, where its text is set, and the CSS rule that styles it. No screenshots, no describing which button you mean. For small changes you'd rather make yourself, Alt+click opens the text or CSS value in the editor, selected and ready to type over.
+*Formerly Element to Claude.*
+
+Click an element on your localhost page and fix it there. Change its words, a CSS value or a Tailwind class, see it at once, and save it to your code. For anything bigger, type a note: Claude Code gets @-mentions of the exact lines behind the element. No screenshots, no describing which button you mean.
 
 ![Hover an element to see its React component, press ↑ to pick the parent, click to @-mention it in Claude Code, then Alt+click to change a CSS value yourself](docs/demo.gif)
 
@@ -11,31 +13,48 @@ Click an element on your localhost page and Claude Code gets @-mentions of the e
 
 ## Use it
 
-Run your dev server (`npm run dev`), then click **Element to Claude** in the bottom bar. Your site opens with picking on.
+Run your dev server (`npm run dev`), then click **Touchup** in the bottom bar. Your site opens with picking on. Click an element and a small box opens beside it.
 
-| Do this | Get this |
+**Fix it yourself.** No Claude, no tokens:
+
+| In the box | What it does |
 | --- | --- |
-| **Click** an element, then **Enter** | Claude gets @-mentions of its source line and its CSS rule, e.g. `@ProductCard.jsx#8 @index.css#12`. Type a note before Enter ("make this bigger") and it goes in too, ready for you to send |
-| **Alt+click** | A list: its text, each CSS value or Tailwind class string, and the code around it. Pick one and it opens selected, ready to type over |
+| **Edit**, or double-click words on the page | Change the words where they stand. Translated words show every language |
+| A CSS value | Type, or press ↑ ↓ to step by 1 (Shift 10, Alt 0.1). Colours your stylesheet uses are one click away |
+| A Tailwind class | ↑ ↓ goes one step on its scale: `px-4` to `px-5`, `text-lg` to `text-xl`, `bg-red-500` to `bg-red-600` |
+| **Enter** | Saves to the file. **Undo** in the box or Cmd/Ctrl+Z in the editor takes it back |
+| **Esc** | Puts the page back, then closes the box |
+
+When other elements share the style, they are outlined and you choose: **Save for all 5** or **Only this one**.
+
+**Send it to Claude.** Type what should change and press **Enter**. Claude's input gets the lines, your note, and any value you tried but didn't save, ready for you to send.
+
+**Keep it for later.** Press **Shift+Enter** and the note goes to `ui-notes.md` in your project, as a list you can tick off. Open notes show as numbered pins while you pick. **Notes** lists them, and **Send all to Claude** has Claude work through the file.
+
+| Keys while picking | |
+| --- | --- |
+| **Shift+click** | Mark several, up to ten, for one note. Shift+click again takes one back |
+| **↑** / **Alt+scroll up** | Pick the parent instead (↓ goes back) |
+| **Alt+click** | Open the code: a list of its text, CSS values and class strings, each selected and ready to type over |
 | **Alt+Shift+click** | Straight to the list of CSS values |
-| **↑** / **Alt+scroll up** while hovering | Pick the parent instead (↓ goes back) |
-| **Shift+click** | Mark several, up to ten, and send them together with one note. Shift+click again takes one back |
 | **Rest** on translated text | Its key and the other languages show in the label |
-| **Esc** / **Alt+Shift+X** | Stop / start picking (or use the **Pick for Claude** button) |
+| **Esc** / **Alt+Shift+X** | Stop / start picking (or use the **Touch up** button) |
 
-Text set by a parent component is found where it's written: the "New" on a card badge leads to `tag="New"` in `App.jsx`, not to `{children}` in `Badge.jsx`.
-
-Translated text is found too: Alt+click a button that says "ຍົກເລີກ" and the list has that string in your translation file, with the other languages below it. When several keys share the same words, the key your code names (`t.cancel`, `t("cancel")`) decides; if none is named, you get all of them to choose from.
+Text set by a parent component is found where it's written: the "New" on a card badge leads to `tag="New"` in `App.jsx`, not to `{children}` in `Badge.jsx`. When several translations share the same words, the key your code names (`t.cancel`, `t("cancel")`) decides; if none is named, you choose.
 
 ## Good to know
 
-- Nothing is added to your project, and no page content goes to Claude: only @-mentions of lines in your own files, and the note you type.
+- Saving changes your files. Only the value you changed is written, and nothing is when the file changed in the meantime. If the file has unsaved typing, the change is made in the editor and left for you to save.
+- `ui-notes.md` is only made when you keep a note. Add it to `.gitignore` if you don't want it in git.
+- Can't be changed in the box: words worked out while the app runs, such as names from a database; classes written outside the tag, such as shadcn's `buttonVariants`; Sass variables; and CSS in `@container` or `@scope`. A note still works for all of these.
+- Tailwind makes the CSS for a class once your code uses it. Most new sizes and colours are previewed anyway; for the others the box says that they show after saving.
+- Claude only gets @-mentions of lines in your own files, your note, and the values you tried.
 - Notes are pasted into the Claude tab, and your copied text is put back afterwards (a copied image isn't). With Claude in the side bar, the note waits on the clipboard for you to paste.
 - Your site opens on a different port (e.g. `localhost:5300` for 3000). Local storage, and links hardcoded to the old port, don't carry over.
 - In Cursor, use this button rather than Cursor's own add-to-chat, which sends to Cursor's chat.
 - With several editor windows open, a pick goes to the one you used last.
 - Local folders only for now: remote windows (WSL, SSH, Dev Containers) aren't supported.
-- If something goes wrong, the **Element to Claude** channel in the Output panel shows what happened.
+- If something goes wrong, the **Touchup** channel in the Output panel shows what happened.
 
 ## Supported
 
@@ -45,12 +64,13 @@ Translated text is found too: Alt+click a button that says "ຍົກເລີ�
 | Next.js with webpack | The line where the component is declared |
 | React 18, Vue 3, Svelte 4/5 *(early support, not yet tested on real apps)* | The JSX or template line (Vue: the `.vue` file) |
 
-CSS rules are found in plain CSS, Sass and Less files, including Next.js's built CSS. Nested rules count too. Tailwind, inline styles and CSS-in-JS live in the JSX, so the source line already covers them.
+CSS rules are found in plain CSS, Sass and Less files, including Next.js's built CSS. Nested rules count too. Tailwind classes are found in the class strings of the element and of the components around it (tested with Tailwind 4). Inline styles and CSS-in-JS live in the JSX, so the source line already covers them.
 
 ## Privacy and safety
 
 - Both local servers listen on 127.0.0.1 only and refuse requests whose Host isn't localhost, which blocks DNS rebinding.
 - Only localhost pages can send picks or use the proxy. Requests from any other website get a 403, so your dev server's own cross-site checks keep working.
+- A page can't name a file to write to. It can only change places the extension found for an element you clicked, in your own source files.
 - Files are read only from your open workspace. The only files read by a path a page names are Next.js build files under `.next`.
 
 ## License

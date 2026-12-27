@@ -5,7 +5,7 @@ import { CartButton } from '@/components/CartButton';
 export default function Home() {
   return (
     <main className="page">
-      <h1>Element to Claude: Next.js test page</h1>
+      <h1>Touchup: Next.js test page</h1>
       <div className="grid">
         <ProductCard name="Iced latte" price="$3.50" tag="New" />
         <ProductCard name="Matcha" price="$4.00" />

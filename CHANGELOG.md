@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.0
+
+- New name: Touchup, formerly Element to Claude. Your install updates as usual. Reload every open window after the update.
+- Change words on the page: press Edit or double-click them. Translated words show every language, and each is saved to its own place.
+- Change CSS values and add properties, with a live preview, ↑ ↓ steps and your stylesheet's colours. Styles that other elements share are outlined, and you choose all of them or only this one.
+- Change Tailwind classes the same way, one step on their scale at a time.
+- Saving writes to your files, with Undo in the box and in the editor.
+- A value you tried but didn't save goes to Claude with your note.
+- Keep notes for later in `ui-notes.md`: pins on the page, a list to tick off, and Send all to Claude.
+- Fixed: after an editor restart the browser could show its saved copy of the page, without the picker.
+- Fixed: Alt+click could list class strings of other elements when a class was written as a template string.
+
 ## 1.1.0
 
 - A click now opens a small box: type what should change and press Enter, and Claude's input gets the lines and your note. Enter alone sends just the lines. Shift+click marks several elements to send together.

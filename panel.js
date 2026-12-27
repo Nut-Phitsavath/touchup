@@ -143,9 +143,11 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     const answer = await post('inspect', { ...asked, cascade: rules.map(({ file, selector, nth, total }) => ({ file, selector, nth, total })) });
     if (mine !== turn) return undefined;
     unpaint();
-    const strings = (answer.classes || []).map(classGroup);
     groups = (answer.groups || []).map((g) => ({ ...g, live: rules[g.rule] })).map((g) => ({ ...g, decls: inForce(g) })).filter((g) => g.decls.length);
-    groups.unshift(...strings);
+    const strings = (answer.classes || []).map(classGroup);
+    // A class like "card" only gives a stylesheet its name, and the values to change are there.
+    const useful = (g) => g.decls.some((d) => !d.plain);
+    groups = [...strings.filter(useful), ...groups, ...strings.filter((g) => !useful(g))];
     return answer.words;
   }
 
@@ -197,7 +199,8 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     const css = classes.read(el);
     const colours = classes.colours(el);
     const decls = names.map(({ value, spot }) => {
-      const found = css.get(value);
+      // One from the project's own stylesheet has its values there.
+      const found = groups.some((g) => g.live.rule === css.get(value)?.top) ? null : css.get(value);
       const body = found && bodyOf(found.top);
       const wins = found ? [...found.wins].filter((p) => !p.startsWith('--')) : [];
       const colour = wins.find((p) => /color$|^(?:fill|stroke)$/.test(p));

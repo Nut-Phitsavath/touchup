@@ -1178,6 +1178,18 @@ span.badge { font-size: 13px; color: #000; padding-left: 9px; word-spacing: 1px 
     assert.equal(await ui('r.activeElement.value'), 'px-4');
   });
 
+  await t.test('classes: names that only a stylesheet knows come after its rules', async (t) => {
+    t.after(forget);
+    styles();
+    const { inspect } = answers;
+    answers.inspect = (body) => ({ ...inspect(body), classes: [{ where: 'src/App.jsx:26', at: 's0', add: 's1', classes: [{ value: 'header', spot: 's2' }] }] });
+    await open();
+    await pickStyles('.header');
+    const names = (await rows()).filter((r) => !r.includes(': '));
+    assert.equal(names[0], '.header');
+    assert.equal(names.at(-1), 'Classes');
+  });
+
   await t.test('classes: arrows preview the next step on every element from that line, also without CSS for it, and Escape puts it back', async (t) => {
     t.after(forgetClasses);
     tailwind();
