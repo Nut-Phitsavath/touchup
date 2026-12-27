@@ -27,9 +27,9 @@ Bump the version in `package.json` and add a line to `CHANGELOG.md`, then:
 
 ```sh
 npm test
-npm run package                 # builds element-to-claude-<version>.vsix
+npm run package                 # builds touchup-<version>.vsix
 npm run publish:vscode          # VS Code Marketplace
-npx ovsx publish element-to-claude-<version>.vsix -p <token>   # Open VSX (Cursor and other VS Code forks)
+npx ovsx publish touchup-<version>.vsix -p <token>   # Open VSX (Cursor and other VS Code forks)
 ```
 
-To try a build locally: `code --install-extension element-to-claude-<version>.vsix` (or `cursor --install-extension …`), then **Developer: Reload Window**.
+To try a build locally: `code --install-extension touchup-<version>.vsix` (or `cursor --install-extension …`), then **Developer: Reload Window**.

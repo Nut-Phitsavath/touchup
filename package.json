@@ -65,7 +65,7 @@
     "test": "node --test core.test.js proxy.test.js sourcemap.test.js server.test.js extension.test.js translations.test.js edits.test.js steps.test.js history.test.js",
     "test:e2e": "node --test e2e.test.js",
     "demo:gif": "node scripts/record-demo.js",
-    "package": "npx @vscode/vsce package",
+    "package": "npx @vscode/vsce package -o touchup-$npm_package_version.vsix",
     "publish:vscode": "npx @vscode/vsce publish",
     "publish:openvsx": "npx ovsx publish"
   }

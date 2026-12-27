@@ -8,6 +8,7 @@
 - Align an element to the left, centre, right, top, middle or bottom of the box it is in, in CSS or with Tailwind classes.
 - **Review in VS Code** opens Source Control with a commit message made from your changes.
 - **Tell Claude about this page** sends a note without picking an element.
+- New icon.
 - After this update, reload every open window.
 
 ## 1.3.0
