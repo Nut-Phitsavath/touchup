@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.1
+
+- New icon: a word with a typing cursor.
+
 ## 1.4.0
 
 - A control bar at the bottom of the page replaces the single button.
