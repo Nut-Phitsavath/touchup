@@ -69,7 +69,9 @@ async function harness(t, devPort) {
     log() {},
     run: async (kind, pick) => {
       if (kind === 'peek') return { translation: `key of ${pick.text}` };
-      if (['inspect', 'save', 'undo', 'goto'].includes(kind)) {
+      // Asked on every page load, so not recorded.
+      if (kind === 'notes') return answers.notes ? answers.notes() : { notes: [] };
+      if (['inspect', 'save', 'undo', 'goto', 'keep', 'tick', 'send-notes'].includes(kind)) {
         asked.push([kind, pick]);
         return answers[kind] ? answers[kind](pick) : { words: { state: 'none', places: [] } };
       }
@@ -91,9 +93,11 @@ async function harness(t, devPort) {
 
   // Headless Chrome, driven over the DevTools protocol.
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'e2c-chrome-'));
-  const chrome = spawn(CHROME, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--window-size=1280,900', 'about:blank']);
+  const chrome = spawn(CHROME, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--window-size=1280,900', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
   t.after(() => {
     chrome.kill();
+    // What Chrome started in the background can keep this open, and the tests would never end.
+    chrome.stderr.destroy();
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   });
   const wsUrl = await new Promise((resolve, reject) => {
@@ -1263,6 +1267,145 @@ span.badge { font-size: 13px; color: #000; padding-left: 9px; word-spacing: 1px 
     assert.deepEqual(sent[0].changes.map((c) => [answers.at(c.spot), c.value]), [['py-2', 'py-3']]);
     await until(async () => (await each('padding-top'))[0] === '8px', 'the old value');
     assert.deepEqual(saves(), []);
+  });
+
+  // Kept notes. The file itself is tested in edits.test.js and extension.test.js; here it is a list.
+  const notebook = (...list) => {
+    const notes = list.map(([note, selector, path = '/'], i) => ({ n: i + 1, done: false, note, selector, path, name: 'p.price', where: `src/A.jsx:${i + 1}`, raw: `raw ${i + 1}` }));
+    Object.assign(answers, {
+      notes: () => ({ notes: notes.map((n) => ({ ...n })), at: 's9' }),
+      keep: ({ note, picks, raw }) => {
+        const old = notes.find((n) => n.raw === raw);
+        if (old) old.note = note;
+        else notes.push({ n: notes.length + 1, done: false, note, path: '/', selector: picks[0].selector, name: 'x', where: 'src/A.jsx:9', raw: `raw ${notes.length + 1}` });
+        return { saved: 'ui-notes.md', unsaved: false };
+      },
+      tick: ({ raw }) => ((notes.find((n) => n.raw === raw).done = true), {}),
+      'send-notes': () => ({}),
+    });
+    return notes;
+  };
+  const noNotes = () => Object.keys(answers).forEach((kind) => delete answers[kind]);
+  const pins = () => ui(`[...r.querySelectorAll('.pin')].map((p) => p.textContent)`);
+  const notesButton = () => ui(`(() => { const b = r.getElementById('notes-open'); return b.hidden ? '' : b.innerText.replace(/\\s+/g, ' ').trim(); })()`);
+  const only = (kind) => asked.filter(([k]) => k === kind).map(([, body]) => body);
+  const tap = (sel) => ui(`(r.querySelector(${JSON.stringify(sel)}).click(), true)`);
+
+  await t.test('notes: Shift+Enter keeps the note with what was tried, and picking goes on', async (t) => {
+    t.after(forget);
+    styles();
+    notebook();
+    await open();
+    assert.equal(await notesButton(), '');
+    await pickStyles('.header');
+    await into('gap');
+    await type('50px');
+    await ui(`(r.getElementById('note-text').focus(), true)`);
+    await type('Too tight');
+    await key('Enter', 'Enter', 13, 8);
+    await until(async () => (await notesButton()) === 'Notes 1', 'the count');
+    const [body] = only('keep');
+    assert.equal(body.note, 'Too tight');
+    assert.deepEqual(body.changes.map((c) => c.value), ['50px']);
+    assert.equal(sent.length, 0);
+    assert.equal(await noteOpen(), false);
+    assert.equal(await picking(), true);
+    assert.deepEqual(await pins(), ['1']);
+    assert.equal(await computed('.header', 'gap'), '24px');
+  });
+
+  await t.test('notes: pins stand on their elements while picking, only for open notes of this page', async (t) => {
+    t.after(noNotes);
+    notebook(['a', '.card .price'], ['other page', '.card .price', '/orders'], ['gone', '.nowhere'], ['b', '.header'], ['bad selector', '((']);
+    await open();
+    await until(async () => (await pins()).length, 'the pins');
+    assert.deepEqual(await pins(), ['1', '4']);
+    const near = () => evaluate(`(() => { const p = document.querySelector('[data-element-to-claude]').shadowRoot.querySelector('.pin').getBoundingClientRect(); const e = document.querySelector('.card .price').getBoundingClientRect(); return [Math.abs(p.left - e.left), Math.abs(p.bottom - e.top)]; })()`);
+    assert.ok((await near()).every((d) => d <= 6), String(await near()));
+    assert.ok(await ui(`[...r.querySelectorAll('.pin')].at(-1).getBoundingClientRect().top >= 0`), 'the pin of the header, at the top edge');
+    await evaluate('scrollBy(0, 80)');
+    await until(async () => (await near()).every((d) => d <= 6), 'the pin to follow');
+    await escape();
+    assert.deepEqual(await pins(), []);
+    assert.equal(await notesButton(), 'Notes 5');
+  });
+
+  await t.test('notes: a pin opens its note, and keeping it again changes that note', async (t) => {
+    t.after(noNotes);
+    const notes = notebook(['Bigger', '.card .price']);
+    await open();
+    await until(async () => (await pins()).length, 'the pin');
+    await tap('.pin');
+    await until(noteOpen, 'the box');
+    assert.equal(await ui(`r.getElementById('note-text').value`), 'Bigger');
+    assert.equal(picks.length, 0);
+    await type(' and red');
+    await tap('#keep');
+    await until(() => only('keep').length, 'the keep');
+    assert.equal(only('keep')[0].raw, 'raw 1');
+    await until(() => notes[0].note === 'Bigger and red', 'the change');
+    // Another element is a new note.
+    await press('.card h3');
+    await type('New');
+    await tap('#keep');
+    await until(() => only('keep').length === 2, 'the second');
+    assert.equal(only('keep')[1].raw, undefined);
+  });
+
+  await t.test('notes: the list ticks one off, tells when its element is not here, and sends all', async (t) => {
+    t.after(noNotes);
+    notebook(['Bigger', '.card .price'], ['Gone', '.nowhere']);
+    await open();
+    await until(async () => (await notesButton()) === 'Notes 2', 'the count');
+    await tap('#notes-open');
+    assert.deepEqual(await ui(`[...r.querySelectorAll('#notes li strong')].map((e) => e.textContent)`), ['Bigger', 'Gone']);
+    await tap('#notes li:nth-child(2) .open');
+    await until(() => ui(`/not on the page/.test(r.getElementById('toast').textContent)`), 'the reason');
+    await tap('#notes li:nth-child(1) .tick');
+    await until(async () => (await notesButton()) === 'Notes 1', 'the count');
+    assert.deepEqual(only('tick'), [{ raw: 'raw 1' }]);
+    assert.deepEqual(await pins(), []);
+    assert.equal(await focused(), 'tick');
+    await tap('#notes-send');
+    await until(() => only('send-notes').length, 'the send');
+    await until(async () => (await ui(`r.getElementById('notes').style.display`)) === 'none', 'the list to close');
+    await tap('#notes-open');
+    await escape();
+    assert.equal(await ui(`r.getElementById('notes').style.display`), 'none');
+    assert.equal(await focused(), 'notes-open');
+    await tap('#notes-open');
+    await tap('#notes li .tick');
+    await until(async () => (await notesButton()) === '', 'no notes left');
+    assert.equal(await ui(`r.getElementById('notes').style.display`), 'none');
+  });
+
+  await t.test('notes: a note that could not be kept stays in the box', async (t) => {
+    t.after(noNotes);
+    notebook();
+    answers.keep = () => ({ changed: 'ui-notes.md' });
+    await open();
+    await press('.card .price');
+    await type('Hello');
+    await tap('#keep');
+    await until(() => ui(`/changed/.test(r.getElementById('toast').textContent)`), 'the reason');
+    assert.equal(await noteOpen(), true);
+    assert.equal(await ui(`r.getElementById('note-text').value`), 'Hello');
+  });
+
+  await t.test('notes: the buttons and the list fit on a phone, a tablet and a desktop', async (t) => {
+    t.after(noNotes);
+    t.after(() => width(1280));
+    notebook(...Array.from({ length: 14 }, (_, i) => [`A longer note about what should change here, number ${i}`, '.card .price']));
+    for (const w of [375, 768, 1280]) {
+      await width(w);
+      await open();
+      await until(async () => (await notesButton()) === 'Notes 14', 'the count');
+      await tap('#notes-open');
+      const [list, count, toggle] = await ui(`['notes', 'notes-open', 'toggle'].map((id) => { const b = r.getElementById(id).getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom }; })`);
+      const what = `${w} ${JSON.stringify([list, count, toggle])}`;
+      for (const b of [list, count, toggle]) assert.ok(b.left >= 0 && b.right <= w && b.top >= 0 && b.bottom <= 640, what);
+      assert.ok(count.right <= toggle.left && list.bottom <= toggle.top && count.top === toggle.top, what);
+    }
   });
 
   await t.test('the page throws no errors', () => {

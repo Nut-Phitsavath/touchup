@@ -5,7 +5,7 @@ const { createHandler } = require('./server');
 
 const ONE = { url: 'http://localhost:3000/', selector: 'button', tag: 'button' };
 // A click sends a list with a note; Alt+click and hovering send one element.
-const BODIES = { '/pick': { note: 'bigger', picks: [ONE] }, '/save': { edits: [{ spot: 's1', value: 'x' }] }, '/undo': { undo: 'u1' }, '/goto': { spot: 's1' } };
+const BODIES = { '/pick': { note: 'bigger', picks: [ONE] }, '/save': { edits: [{ spot: 's1', value: 'x' }] }, '/undo': { undo: 'u1' }, '/goto': { spot: 's1' }, '/keep': { note: 'later', picks: [ONE] }, '/tick': { raw: '- [ ] x' } };
 const bodyFor = (path) => JSON.stringify(BODIES[path] || ONE);
 
 async function setup(t, run = async () => {}) {

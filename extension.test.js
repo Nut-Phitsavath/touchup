@@ -58,6 +58,8 @@ const vscode = {
   QuickPickItemKind: { Separator: -1 },
   ThemeColor: class {},
   workspace: {
+    get workspaceFolders() { return [{ uri: uri(dir) }]; },
+    getWorkspaceFolder: () => ({ uri: uri(dir) }),
     asRelativePath: (p) => path.relative(dir, p.fsPath || p),
     findFiles: async (glob) => (glob.endsWith('.css') ? [sheet] : [file, dictionary, button, shop, menu, tagged]).map(uri),
     get textDocuments() { return [...unsaved.keys()].map(document); },
@@ -83,7 +85,7 @@ const vscode = {
     // Like VS Code: a group has at most one preview tab, and the next preview replaces it.
     showTextDocument: async (doc, { preview, selection, viewColumn }) => {
       shown = selection;
-      mentioned.push(`${path.basename(doc.fsPath)}:${(selection.start?.line ?? selection) + 1}`);
+      mentioned.push(`${path.basename(doc.fsPath)}:${(selection === undefined ? 'all' : (selection.start?.line ?? selection) + 1)}`);
       const group = groups.find((g) => g.viewColumn === viewColumn) || groups[0];
       if (!group.tabs.some((t) => t.input.uri.fsPath === doc.fsPath)) {
         if (preview) group.tabs = group.tabs.filter((t) => !t.isPreview);
@@ -121,7 +123,7 @@ server.createHandler = (options) => ((run = options.run), () => {});
 const { activate } = require('./extension');
 Module._load = load;
 
-const pick = { selector: '#x', text: 'Add to cart', components: ['Card'], source: `${file}:2`, stack: '', owners: [], rules: [], cascade: [] };
+const pick = { selector: '#x', tag: 'b', classes: '', url: '', text: 'Add to cart', components: ['Card'], source: `${file}:2`, stack: '', owners: [], rules: [], cascade: [] };
 const tab = (name, isPreview) => ({ input: { uri: uri(path.join(dir, name)) }, isPreview });
 const open = () => groups.map((g) => g.tabs.map((t) => path.basename(t.input.uri.fsPath)));
 
@@ -431,4 +433,43 @@ test('values tried on the page go along with the note, or on their own, and are 
   assert.deepEqual((await sendNote('Why?', [pick], true, changes.slice(5))).pasted, [' Why?']);
   assert.deepEqual((await sendNote('', [pick], true, changes)).pasted, [` ${all}`]);
   assert.equal(disk(sheet), SHEET);
+});
+
+const NOTES = path.join(dir, 'ui-notes.md');
+const kept = async () => (await run('notes', {})).notes;
+
+test('Keep writes a note with its place and what was tried, and Tick ticks it', async (t) => {
+  t.after(() => fs.rmSync(NOTES, { force: true }));
+  assert.deepEqual(await run('notes', {}), { notes: [] });
+  assert.equal(fs.existsSync(NOTES), false);
+  const [pay] = await groupsOf(['.pay', 0, 2]);
+  const one = { ...pick, tag: 'button', classes: 'pay big wide', url: 'http://localhost:7473/orders?x=1', selector: 'main > button' };
+  assert.deepEqual(await run('keep', { note: 'Too pale', picks: [one], changes: [{ spot: pay.decls[0].spot, value: 'red' }] }), { saved: 'ui-notes.md', unsaved: false });
+  assert.equal(disk(NOTES), '# UI notes\n\n- [ ] Too pale (button.pay.big, Card.jsx:2) <!-- /orders | main > button -->\n      try color #FFF → red (shop.css:2)\n');
+  await run('keep', { note: 'Both', picks: [one, { ...one, selector: 'main > i', source: '', components: [] }], changes: [] });
+  const notes = await kept();
+  assert.deepEqual(notes.map((n) => [n.n, n.note, n.where, n.path, n.selector]), [[1, 'Too pale', 'Card.jsx:2', '/orders', 'main > button'], [2, 'Both', 'Card.jsx:2', '/orders', 'main > button'], [3, 'Both', '', '/orders', 'main > i']]);
+  assert.deepEqual(await run('tick', { raw: notes[0].raw }), {});
+  assert.deepEqual((await kept()).map((n) => n.done), [true, false, false]);
+  await run('keep', { note: 'Only this', picks: [one], changes: [], raw: notes[1].raw });
+  assert.deepEqual((await kept()).map((n) => n.note), ['Too pale', 'Only this', 'Both']);
+  assert.deepEqual(await run('tick', { raw: notes[1].raw }), { changed: 'ui-notes.md' });
+  assert.deepEqual(await run('keep', { note: 'x', picks: [one], changes: [], raw: notes[1].raw }), { changed: 'ui-notes.md' });
+});
+
+test('Send all mentions the notes file once, with what to do', async (t) => {
+  t.after(() => fs.rmSync(NOTES, { force: true }));
+  await assert.rejects(run('send-notes', {}), /no notes/i);
+  await run('keep', { note: 'a', picks: [pick, translated(1, 'Cancel')], changes: [] });
+  groups.splice(0, 9, { viewColumn: 1, tabs: [], activeTab: undefined });
+  [mentioned, clipboard] = [[], 'mine'];
+  const pasted = [];
+  executed = (name) => {
+    if (name === 'claude-vscode.focus') groups[0].activeTab = claudeTab;
+    if (name === 'editor.action.clipboardPasteAction') pasted.push(clipboard);
+  };
+  await run('send-notes', {});
+  executed = () => {};
+  assert.deepEqual(mentioned.map((m) => m.split(':')[0]), ['ui-notes.md']);
+  assert.deepEqual(pasted, [' Work through the open notes and tick each one off when it is done.']);
 });

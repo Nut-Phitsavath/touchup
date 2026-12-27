@@ -14,12 +14,17 @@ const PARSERS = {
   '/save': parseSave,
   '/undo': (raw) => ({ undo: String(raw?.undo) }),
   '/goto': (raw) => ({ spot: String(raw?.spot) }),
+  // raw: the line of the note it takes the place of.
+  '/keep': (body) => ({ ...parsePicks(body), raw: typeof body.raw === 'string' ? body.raw : undefined }),
+  '/notes': () => ({}),
+  '/tick': (body) => ({ raw: String(body?.raw) }),
+  '/send-notes': () => ({}),
 };
 
 // Raised when what a page sends changes. After an update, windows that haven't reloaded still run the old version and would refuse it.
-const PROTOCOL = 3;
+const PROTOCOL = 4;
 
-// run(kind, pick) does the editor work for a 'pick' (a note and several elements), 'open', 'css', 'peek', 'inspect', 'save', 'undo' or 'goto', and may return something for the page; ownPort() is this window's port right now.
+// run(kind, pick) does the editor work for a 'pick' (a note and several elements), 'open', 'css', 'peek', 'inspect', 'save', 'undo', 'goto', 'keep', 'notes', 'tick' or 'send-notes', and may return something for the page; ownPort() is this window's port right now.
 function createHandler({ pickerJs, ports, ownPort, lastFocused, log, run, onError }) {
   let queue = Promise.resolve();
 
@@ -78,7 +83,7 @@ function createHandler({ pickerJs, ports, ownPort, lastFocused, log, run, onErro
       const answer = (result) => send(200, JSON.stringify({ ok: true, ...result }));
       // A hover: it opens nothing, so it doesn't wait its turn, and its failure is nobody's concern.
       if (req.url === '/peek') return run('peek', pick).then(answer, () => answer());
-      if (req.url === '/inspect') return run('inspect', pick).then(answer, (err) => send(500, JSON.stringify({ error: err.message })));
+      if (req.url === '/inspect' || req.url === '/notes') return run(req.url.slice(1), pick).then(answer, (err) => send(500, JSON.stringify({ error: err.message })));
       // One at a time: each mention needs the active editor to itself.
       queue = queue.then(() => run(req.url.slice(1), pick)).then(
         answer,

@@ -6,7 +6,7 @@ const { findComponent, isProjectSource, parseSource, findRuleLine, findRuleLines
 const { startProxy, findOpenPorts, isHttps } = require('./proxy');
 const { matchWorkspaceFile, positionFromStack, stylesheetSource } = require('./sourcemap');
 const { createHandler } = require('./server');
-const { encode, addDeclaration, applyEdits, offsetOf } = require('./edits');
+const { encode, addDeclaration, applyEdits, offsetOf, readNotes, noteEntry, addNote: addNoteTo, changeNote, tickNote } = require('./edits');
 const { readStrings, elementCode, lookupTranslation } = require('./translations');
 
 const BASE_PORT = 5199;
@@ -354,8 +354,8 @@ async function addNote(note) {
 }
 
 // The values tried on the page, as Claude gets to read them.
-function triedText(changes) {
-  const parts = changes.map(({ spot, value }) => ({ ...spots.get(spot), value })).filter((s) => s.file && s.kind !== 'place').map((s) => {
+function triedParts(changes) {
+  return changes.map(({ spot, value }) => ({ ...spots.get(spot), value })).filter((s) => s.file && s.kind !== 'place').map((s) => {
     const change = `${s.old} → ${s.value}`;
     const what = s.kind === 'css' ? `${s.prop} ${change}`
       : s.kind === 'add' ? `new line ${s.value}`
@@ -363,18 +363,24 @@ function triedText(changes) {
       : `"${s.old.replace(/\s+/g, ' ')}" → "${s.value}"`;
     return `${what} (${relative(s.file)}:${s.line})`;
   });
-  return parts.length ? `Tried on the page, not saved: ${parts.join('; ')}` : '';
 }
 
+const label = (m) => vscode.workspace.asRelativePath(m.file) + (m.line ? `:${m.line}` : '');
+
 async function mention({ note: typed, picks, changes = [] }) {
-  const tried = triedText(changes);
+  const parts = triedParts(changes);
+  const tried = parts.length ? `Tried on the page, not saved: ${parts.join('; ')}` : '';
   const note = typed && tried ? `${typed}${/[.!?:;,]$/.test(typed) ? '' : '.'} ${tried}` : typed || tried;
   const perPick = [];
   for (const pick of picks) perPick.push(await mentionsFor(pick));
-  const label = (m) => vscode.workspace.asRelativePath(m.file) + (m.line ? `:${m.line}` : '');
   const mentions = [...new Map(perPick.flat().map((m) => [label(m), m])).values()];
   if (!mentions.length) throw new Error('no source file or stylesheet in this project matches it');
+  await mentionAll(mentions, note);
+  const missed = perPick.filter((m) => !m.length).length;
+  return missed ? { missed } : {};
+}
 
+async function mentionAll(mentions, note) {
   try {
     for (const m of mentions) await mentionFile(m.file, m.line);
     await vscode.commands.executeCommand('claude-vscode.focus');
@@ -386,8 +392,6 @@ async function mention({ note: typed, picks, changes = [] }) {
     throw new Error(`couldn't reach the Claude panel. Paste ${text} from your clipboard into Claude.`);
   }
   if (note) await addNote(note);
-  const missed = perPick.filter((m) => !m.length).length;
-  return missed ? { missed } : {};
 }
 
 // The key and other languages of translated text, for the label while hovering.
@@ -599,6 +603,66 @@ async function inspect(pick) {
   return { words, groups, classes };
 }
 
+// ---- kept notes: ui-notes.md at the root of the project ----
+
+const NOTES = 'ui-notes.md';
+const notesFiles = () => (vscode.workspace.workspaceFolders || []).map((f) => path.join(f.uri.fsPath, NOTES)).filter((f) => fs.existsSync(f));
+
+async function notes() {
+  const files = await Promise.all(notesFiles().map(async (file) => ({ file, source: await docText(file) })));
+  const found = files.flatMap(({ source }) => readNotes(source)).map((n, i) => ({ ...n, n: i + 1 }));
+  return { notes: found, ...(files.length ? { at: offer({ ...files[0], offset: 0, kind: 'place' }) } : {}) };
+}
+
+// Changes the notes file that `change` has an answer for. It says null when the line isn't there any more.
+async function changeNotes(change) {
+  for (const file of notesFiles()) {
+    const doc = await openDoc(file);
+    const before = doc.getText();
+    const after = change(before);
+    if (after !== null) return writeFiles([{ file, doc, list: [{ offset: 0, old: before, text: after }] }]);
+  }
+  return null;
+}
+
+async function keep({ note, picks, changes, raw }) {
+  const entries = [];
+  let folder;
+  for (const pick of picks) {
+    const [place] = await mentionsFor(pick);
+    if (place) folder ??= vscode.workspace.getWorkspaceFolder(vscode.Uri.file(place.file));
+    const name = [pick.tag, ...pick.classes.split(' ').filter(Boolean).slice(0, 2)].join('.');
+    const page = URL.canParse(pick.url) ? new URL(pick.url).pathname : '/';
+    entries.push(noteEntry({ note, name, where: place && label(place), path: page, selector: pick.selector, tried: triedParts(changes) }));
+  }
+  const entry = entries.join('\n');
+  if (raw) {
+    const written = await changeNotes((text) => changeNote(text, raw, entry));
+    return written ? { saved: NOTES, ...written } : { changed: NOTES };
+  }
+  folder ??= vscode.workspace.workspaceFolders?.[0];
+  if (!folder) throw new Error('open a folder in VS Code first, so the notes have a place');
+  const file = path.join(folder.uri.fsPath, NOTES);
+  if (!fs.existsSync(file)) {
+    await fs.promises.writeFile(file, addNoteTo('', entry));
+    return { saved: NOTES, unsaved: false };
+  }
+  const doc = await openDoc(file);
+  const before = doc.getText();
+  return { saved: NOTES, ...(await writeFiles([{ file, doc, list: [{ offset: 0, old: before, text: addNoteTo(before, entry) }] }])) };
+}
+
+async function tick({ raw }) {
+  return (await changeNotes((text) => tickNote(text, raw))) ? {} : { changed: NOTES };
+}
+
+async function sendNotes() {
+  const open = [];
+  for (const file of notesFiles()) if (readNotes(await docText(file)).some((n) => !n.done)) open.push({ file });
+  if (!open.length) throw new Error('there are no notes to send');
+  await mentionAll(open, 'Work through the open notes and tick each one off when it is done.');
+}
+
 async function goTo({ spot }) {
   const s = spots.get(spot);
   if (!s) throw new Error(GONE);
@@ -673,7 +737,7 @@ async function undo({ undo: id }) {
   return { undone: true };
 }
 
-const RUN = { pick: mention, open: openCode, css: openCss, peek, inspect, save, undo, goto: goTo };
+const RUN = { pick: mention, open: openCode, css: openCss, peek, inspect, save, undo, goto: goTo, keep, notes, tick, 'send-notes': sendNotes };
 
 const handle = createHandler({
   pickerJs: PICKER_JS,

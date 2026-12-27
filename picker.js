@@ -42,20 +42,39 @@
       @media (pointer: coarse) { #note button, #note-text { min-height: 44px; font-size: 16px; } }
       #toast { position: fixed; right: 12px; bottom: 60px; display: none; max-width: calc(100vw - 24px); padding: 6px 10px; border-radius: 3px; background: #202124; color: #fff; }
       #toast.error { background: #b3261e; }
-      #toggle { position: fixed; right: 12px; bottom: 12px; height: 40px; padding: 0 12px; display: flex; align-items: center; gap: 8px; border: 1px solid #5f6368; border-radius: 4px; background: #202124; color: #e8eaed; cursor: pointer; pointer-events: auto; }
-      #toggle:hover { background: #3c4043; }
-      #toggle:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px; }
+      #dock { position: fixed; right: 12px; bottom: 12px; display: flex; gap: 6px; }
+      #toggle, #notes-open { height: 40px; padding: 0 12px; display: flex; align-items: center; gap: 8px; border: 1px solid #5f6368; border-radius: 4px; background: #202124; color: #e8eaed; cursor: pointer; pointer-events: auto; }
+      #notes-open[hidden] { display: none; }
+      #notes-open i { min-width: 18px; padding: 0 5px; border-radius: 3px; background: #fde293; color: #202124; font-style: normal; text-align: center; }
+      #toggle:hover, #notes-open:hover { background: #3c4043; }
+      #toggle:focus-visible, #notes-open:focus-visible, .pin:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px; }
       #toggle[aria-pressed="true"] { background: #1a73e8; border-color: #1a73e8; color: #fff; }
+      .pin { position: fixed; min-width: 22px; height: 22px; padding: 0 6px; border: 1px solid #202124; border-radius: 3px; background: #fde293; color: #202124; cursor: pointer; font-weight: 600; pointer-events: auto; }
+      #notes { position: fixed; right: 12px; bottom: 60px; display: none; flex-direction: column; box-sizing: border-box; width: min(372px, calc(100vw - 24px)); max-height: min(480px, calc(100vh - 76px)); padding: 8px; border: 1px solid #5f6368; border-radius: 4px; background: #202124; color: #e8eaed; pointer-events: auto; }
+      #notes button { min-height: 28px; padding: 0 8px; border: 1px solid #5f6368; border-radius: 3px; background: none; color: #e8eaed; cursor: pointer; }
+      #notes button:hover { background: #3c4043; }
+      #notes :focus-visible { outline: 2px solid #8ab4f8; outline-offset: -2px; }
+      #notes header { display: flex; align-items: center; justify-content: space-between; padding: 0 2px 6px; }
+      #notes .file { padding: 0 2px; border: 0; color: #a8c7fa; text-decoration: underline; text-decoration-color: #5f6368; text-underline-offset: 3px; }
+      #notes ul { flex: 1; min-height: 0; margin: 0; padding: 0; overflow: auto; list-style: none; scrollbar-width: thin; scrollbar-color: #5f6368 transparent; }
+      #notes li { display: flex; align-items: center; gap: 6px; padding-right: 10px; border-top: 1px solid #3c4043; }
+      #notes .open { display: grid; flex: 1; gap: 1px; min-width: 0; padding: 7px 2px; border: 0; text-align: left; }
+      #notes strong { color: #fff; font: 14px/1.6 system-ui, sans-serif; overflow-wrap: anywhere; }
+      #notes .open span { overflow: hidden; color: #a8c7fa; text-overflow: ellipsis; white-space: nowrap; }
+      #notes #notes-send { min-height: 36px; margin-top: 8px; border-color: #1a73e8; background: #1a73e8; color: #fff; }
+      #notes #notes-send:hover { background: #1967d2; }
+      @media (pointer: coarse) { #notes button { min-height: 44px; } .pin { min-width: 32px; height: 32px; } }
     </style>
-    <div id="marks"></div><div id="box"></div><div id="label"></div><div id="toast" role="status"></div>
+    <div id="pins"></div><div id="marks"></div><div id="box"></div><div id="label"></div><div id="toast" role="status"></div>
     <div id="note" role="dialog" aria-label="Send to Claude">
       <div id="chips"></div>
-      <div id="row"><input id="note-text" type="text" maxlength="1000" autocomplete="off" aria-label="Note for Claude" placeholder="What should change? (optional)"><button id="send" type="button">Send ↵</button></div>
+      <div id="row"><input id="note-text" type="text" maxlength="1000" autocomplete="off" aria-label="Note for Claude" placeholder="What should change? (optional)"><button id="keep" type="button" title="Shift+Enter. Keeps the note in ui-notes.md for later">Keep</button><button id="send" type="button">Send ↵</button></div>
     </div>
-    <button id="toggle" type="button" aria-pressed="false" title="Alt+Shift+X also works. Click, type a note, Enter sends. Shift+click to pick several. Alt+click opens the code, Alt+Shift+click its CSS. ↑ or Alt+scroll picks the parent, ↓ goes back.">
+    <div id="notes" role="dialog" aria-label="Kept notes"></div>
+    <div id="dock"><button id="notes-open" type="button" hidden>Notes <i></i></button><button id="toggle" type="button" aria-pressed="false" title="Alt+Shift+X also works. Click, type a note, Enter sends, Shift+Enter keeps it for later. Shift+click to pick several. Alt+click opens the code, Alt+Shift+click its CSS. ↑ or Alt+scroll picks the parent, ↓ goes back.">
       <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M2.5 10v3.5H6"/><path d="M8 8l6 2-2.5 1.5L10 14z" fill="currentColor"/></svg>
       <span id="toggle-text">Pick for Claude</span>
-    </button>`;
+    </button></div>`;
   const $ = (id) => root.getElementById(id);
   const box = $('box');
   const label = $('label');
@@ -404,6 +423,7 @@
   }
 
   // The elements to send: { el, name, pick, mark }. pick is taken at the click, since a re-render can replace the element.
+  const NOTES = 'ui-notes.md';
   let marked = [];
   let sending = false;
   // The element whose words the box shows.
@@ -488,8 +508,10 @@
       if (only) panel.open(only);
       else panel.close();
     }
-    if (!marked.length) {
+    if (marked.length) showNotes(false);
+    else {
       noteText.value = '';
+      opened = null;
       moveInto(document.documentElement);
       return;
     }
@@ -533,6 +555,162 @@
     sending = false;
   }
 
+  // ---- kept notes: the open lines of ui-notes.md ----
+
+  let notes = [];
+  // The spot that opens the file.
+  let notesAt = '';
+  // The note whose element is in the box: { el, raw }. Keeping it again changes its line.
+  let opened = null;
+  const list = $('notes');
+
+  async function readNotes() {
+    try {
+      const answer = await post('notes', {});
+      notes = answer.notes.filter((n) => !n.done);
+      notesAt = answer.at;
+    } catch {
+      // No VS Code window to ask. What was known stays.
+    }
+    const button = $('notes-open');
+    button.hidden = !notes.length;
+    button.lastElementChild.textContent = notes.length;
+    drawPins();
+    if (list.style.display === 'flex') showNotes(notes.length > 0);
+  }
+
+  const here = (n) => n.path === location.pathname;
+  function elementOf(n) {
+    try {
+      return here(n) ? document.querySelector(n.selector) : null;
+    } catch {
+      // Someone edited the selector in the file.
+      return null;
+    }
+  }
+  let drawing = 0;
+  const pageChanged = new MutationObserver(() => {
+    cancelAnimationFrame(drawing);
+    drawing = requestAnimationFrame(drawPins);
+  });
+  function drawPins() {
+    const found = picking ? notes.map((n) => [n, elementOf(n)]).filter(([, el]) => el) : [];
+    // The app can add and remove elements at any time, and draws its first ones after this script has started.
+    pageChanged.disconnect();
+    if (picking && notes.some(here)) pageChanged.observe(document, { subtree: true, childList: true });
+    const old = [...$('pins').children];
+    if (old.length === found.length && found.every(([n, el], i) => old[i].of === el && old[i].raw === n.raw)) return placePins();
+    $('pins').replaceChildren(
+      ...found.map(([n, el]) => {
+        const pin = document.createElement('button');
+        pin.type = 'button';
+        pin.className = 'pin';
+        pin.textContent = n.n;
+        pin.title = n.note;
+        pin.setAttribute('aria-label', `Note ${n.n}: ${n.note}`);
+        pin.addEventListener('click', () => openNote(n));
+        pin.of = el;
+        pin.raw = n.raw;
+        return pin;
+      }),
+    );
+    placePins();
+  }
+  function placePins() {
+    // Several notes on one element stand side by side.
+    const taken = new Map();
+    for (const pin of $('pins').children) {
+      const r = pin.of.getBoundingClientRect();
+      const x = taken.get(pin.of) || 0;
+      Object.assign(pin.style, { left: `${r.left + x}px`, top: `${r.bottom > 0 ? Math.max(2, r.top - pin.offsetHeight + 4) : -99}px`, display: pin.of.isConnected && r.width ? '' : 'none' });
+      taken.set(pin.of, x + pin.offsetWidth + 2);
+    }
+  }
+
+  function openNote(n) {
+    const el = elementOf(n);
+    if (!el) return say(here(n) ? `That element is not on the page now. It is in ${n.where || NOTES}` : `That note is for ${n.path}`, true);
+    setPicking(false);
+    marked = [];
+    showMarks();
+    el.scrollIntoView({ block: 'nearest' });
+    markElement(el);
+    noteText.value = n.note;
+    opened = { el, raw: n.raw };
+  }
+
+  async function keepMarked() {
+    if (sending || !marked.length) return;
+    sending = true;
+    try {
+      const raw = marked.length === 1 && opened?.el === marked[0].el ? opened.raw : undefined;
+      const { changed, saved, unsaved } = await post('keep', { note: noteText.value, changes: panel.changes(), picks: marked.map((m) => m.pick), raw });
+      if (changed) throw new Error(`its line was changed in ${changed}`);
+      marked = [];
+      showMarks();
+      say(unsaved ? `Added to ${saved}. That file has unsaved typing, so save it in VS Code.` : `Kept in ${saved}`);
+      // Notes come in rows: the next click can mark the next one.
+      setPicking(true);
+    } catch (err) {
+      say(`Could not keep the note: ${err.message}`, true);
+    }
+    sending = false;
+  }
+
+  function showNotes(on) {
+    if (!on) {
+      list.style.display = 'none';
+      return;
+    }
+    const make = (tag, className, text) => Object.assign(document.createElement(tag), { className, textContent: text }, tag === 'button' ? { type: 'button' } : {});
+    const failed = (err) => say(err.message, true);
+    const top = list.querySelector('ul')?.scrollTop || 0;
+    const head = make('header', '');
+    const file = make('button', 'file', NOTES);
+    file.addEventListener('click', () => post('goto', { spot: notesAt }).catch(failed));
+    head.append(make('b', '', notes.length === 1 ? '1 note' : `${notes.length} notes`), file);
+    const rows = make('ul', '');
+    rows.append(
+      ...notes.map((n, i) => {
+        const li = make('li', '');
+        const open = make('button', 'open');
+        open.append(make('strong', '', n.note), make('span', '', [n.n, here(n) ? '' : n.path, n.name, n.where].filter(Boolean).join(' · ')));
+        open.addEventListener('click', () => openNote(n));
+        const done = make('button', 'tick', 'Done');
+        done.setAttribute('aria-label', `Done: ${n.note}`);
+        done.addEventListener('click', async () => {
+          try {
+            const { changed } = await post('tick', { raw: n.raw });
+            if (changed) say(`That line was changed in ${changed}. Tick it there.`, true);
+            await readNotes();
+            const next = list.querySelectorAll('.tick');
+            (next[Math.min(i, next.length - 1)] || toggle).focus({ preventScroll: true });
+          } catch (err) {
+            failed(err);
+          }
+        });
+        li.append(open, done);
+        return li;
+      }),
+    );
+    const send = make('button', '', 'Send all to Claude');
+    send.id = 'notes-send';
+    send.addEventListener('click', async () => {
+      send.disabled = true;
+      try {
+        await post('send-notes', {});
+        showNotes(false);
+        say(`Sent ${NOTES} to Claude`);
+      } catch (err) {
+        failed(err);
+        send.disabled = false;
+      }
+    });
+    list.replaceChildren(head, rows, send);
+    list.style.display = 'flex';
+    rows.scrollTop = top;
+  }
+
   // What the editor knows about an element's text, asked once the mouse rests on it.
   const hints = new WeakMap();
   let restTimer;
@@ -572,7 +750,7 @@
   function setPicking(on) {
     picking = on;
     toggle.setAttribute('aria-pressed', String(on));
-    $('toggle-text').textContent = on ? 'Click, or Alt+click for code (Esc stops)' : 'Pick for Claude';
+    $('toggle-text').textContent = on ? (innerWidth < 480 ? 'Click an element' : 'Click, or Alt+click for code (Esc stops)') : 'Pick for Claude';
     // Not a style attribute on <html>: this can run before React hydrates, and it would count as a mismatch.
     document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== crosshair).concat(on ? [crosshair] : []);
     report(`picking ${on ? 'on' : 'off'}`);
@@ -581,6 +759,8 @@
       current = hovered = null;
       box.style.display = label.style.display = 'none';
     }
+    drawPins();
+    if (on) readNotes();
   }
 
   // Browsers send no click for a disabled control, only pointer events. Some do for what is inside it: that click is swallowed.
@@ -671,6 +851,11 @@
     if (e.altKey && e.shiftKey && e.code === 'KeyX') {
       e.preventDefault();
       setPicking(!picking);
+    } else if (e.key === 'Escape' && list.style.display === 'flex') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      showNotes(false);
+      $('notes-open').focus({ preventScroll: true });
     } else if (isOurs(e) && panel.key(e)) {
       e.stopImmediatePropagation();
     } else if (e.key === 'Escape' && (picking || marked.length)) {
@@ -686,7 +871,7 @@
     } else if (isOurs(e)) {
       // Typing in the box must not trigger the app's shortcuts.
       e.stopImmediatePropagation();
-      if (e.key === 'Enter' && !e.isComposing && e.composedPath()[0] === noteText) sendMarked();
+      if (e.key === 'Enter' && !e.isComposing && e.composedPath()[0] === noteText) (e.shiftKey ? keepMarked : sendMarked)();
     }
   }, true);
 
@@ -695,10 +880,15 @@
   const follow = () => {
     if (current) highlight(current);
     placeMarks();
+    placePins();
   };
   addEventListener('scroll', follow, { capture: true, passive: true });
   addEventListener('resize', follow);
   $('send').addEventListener('click', sendMarked);
+  $('keep').addEventListener('click', keepMarked);
+  $('notes-open').addEventListener('click', () => showNotes(list.style.display !== 'flex'));
+  // Claude or the user can have ticked some meanwhile.
+  addEventListener('focus', (e) => e.target === window && readNotes());
   toggle.addEventListener('click', () => setPicking(!picking));
 
   host.popover = 'manual';
@@ -717,4 +907,5 @@
     // Blocked storage only means it can start on again after a refresh.
   }
   if (startOn && !alreadyStarted) setPicking(true);
+  else readNotes();
 })();

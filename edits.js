@@ -75,4 +75,47 @@ function applyEdits(source, edits) {
   return [...edits].sort((a, b) => b.offset - a.offset).reduce((s, e) => s.slice(0, e.offset) + e.text + s.slice(e.offset + e.old.length), source);
 }
 
-module.exports = { encode, addDeclaration, applyEdits, offsetOf };
+// ---- ui-notes.md: one tick line per note, readable for people and for Claude ----
+
+const NOTE_LINE = /^- \[([ xX])\] (.*) \((\S+?)(?:, (.+))?\) <!-- (\S*) \| (.*) -->$/;
+// The end of the line is an HTML comment, which "<!--" or "-->" in someone's words would break.
+const hide = (s) => s.replaceAll('<!--', '&lt;!--').replaceAll('-->', '--&gt;');
+const show = (s) => s.replaceAll('&lt;!--', '<!--').replaceAll('--&gt;', '-->');
+
+// tried: values tried on the page, each on a line of its own below.
+function noteEntry({ note, name, where, path, selector, tried = [] }) {
+  return [`- [ ] ${hide(note || 'Look at this')} (${name}${where ? `, ${where}` : ''}) <!-- ${path} | ${hide(selector)} -->`, ...tried.map((t) => `      try ${t}`)].join('\n');
+}
+
+// The notes in the file, done ones too, so the numbers stay the same when one is ticked. Other lines are the user's own.
+function readNotes(text) {
+  return text.split(/\r?\n/).map((raw) => NOTE_LINE.exec(raw)).filter(Boolean)
+    .map(([raw, tick, note, name, where = '', path, selector], i) => ({ n: i + 1, done: tick !== ' ', note: show(note), name, where, path, selector: show(selector), raw }));
+}
+
+const addNote = (text, entry) => `${text ? text.replace(/\n?$/, '\n') : '# UI notes\n\n'}${entry}\n`;
+
+// Where a note's line stands, or -1 when it isn't there as it was read.
+function lineAt(text, raw) {
+  if (!NOTE_LINE.test(raw)) return -1;
+  for (let at = text.indexOf(raw); at >= 0; at = text.indexOf(raw, at + 1)) {
+    if ((at === 0 || text[at - 1] === '\n') && /^(?:\r?\n|$)/.test(text.slice(at + raw.length, at + raw.length + 2))) return at;
+  }
+  return -1;
+}
+
+// These give the new text, or null when the line was changed in the file meanwhile.
+function tickNote(text, raw) {
+  const at = lineAt(text, raw);
+  return at < 0 ? null : `${text.slice(0, at)}- [x]${text.slice(at + 5)}`;
+}
+function changeNote(text, raw, entry) {
+  const at = lineAt(text, raw);
+  if (at < 0) return null;
+  const end = at + raw.length;
+  // Values tried before stay, unless there are new ones.
+  const old = entry.includes('\n') ? /^(?:\r?\n {6}try .*)*/.exec(text.slice(end))[0].length : 0;
+  return text.slice(0, at) + entry + text.slice(end + old);
+}
+
+module.exports = { encode, addDeclaration, applyEdits, offsetOf, readNotes, noteEntry, addNote, changeNote, tickNote };
