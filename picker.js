@@ -28,7 +28,7 @@
       #hint { color: #a8c7fa; font-family: system-ui, sans-serif; overflow: hidden; text-overflow: ellipsis; }
       .mark { position: fixed; outline: 2px solid #1a73e8; }
       .mark b { position: absolute; left: -2px; top: -18px; min-width: 18px; height: 18px; padding: 0 5px; background: #1a73e8; color: #fff; text-align: center; line-height: 18px; }
-      #note { position: fixed; display: none; width: min(360px, calc(100vw - 16px)); padding: 8px; border: 1px solid #5f6368; border-radius: 4px; background: #202124; color: #e8eaed; pointer-events: auto; }
+      #note { position: fixed; display: none; flex-direction: column; width: min(372px, calc(100vw - 16px)); max-height: calc(100vh - 76px); padding: 8px; border: 1px solid #5f6368; border-radius: 4px; background: #202124; color: #e8eaed; pointer-events: auto; }
       #chips { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
       #note button { min-height: 28px; padding: 0 8px; border: 1px solid #5f6368; border-radius: 3px; background: none; color: #e8eaed; cursor: pointer; }
       #chips button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -63,6 +63,8 @@
   const toggle = $('toggle');
   const note = $('note');
   const noteText = $('note-text');
+
+  const panel = createPanel({ root, note, post, snapshot, moved: () => placeMarks() });
 
   const crosshair = new CSSStyleSheet();
   crosshair.replaceSync('* { cursor: crosshair !important; }');
@@ -123,7 +125,7 @@
   const isWord = (v) => typeof v === 'string' || typeof v === 'number';
   const wordsIn = (v) => (Array.isArray(v) ? v.filter(isWord).join('') : isWord(v) ? String(v) : '').trim();
 
-  function reactInfo(el) {
+  function reactInfo(el, text) {
     for (let n = el; n; n = parentOf(n)) {
       const key = Object.keys(n).find((k) => k.startsWith('__reactFiber$'));
       const fiber = key && n[key];
@@ -137,7 +139,6 @@
       // Where each component around the element is used, nearest first: <Badge> in ProductCard, then <ProductCard> in App.
       // The root component is left out, since where it's mounted (createRoot) is never what anyone wants to change.
       // hasText: the component got the clicked text as a prop (tag="New"), so that text is written at its call site.
-      const text = ownText(el);
       const owners = [];
       for (let o = fiber._debugOwner; o && owners.length < 3; o = o._debugOwner || o.owner) {
         if (!(o._debugOwner || o.owner)) break;
@@ -181,8 +182,8 @@
     return null;
   }
 
-  function frameworkInfo(el) {
-    const react = reactInfo(el);
+  function frameworkInfo(el, text = ownText(el)) {
+    const react = reactInfo(el, text);
     return react.components.length ? react : svelteInfo(el) || vueInfo(el) || react;
   }
 
@@ -239,8 +240,8 @@
   }
 
   // Only what finds the element in the code. The text is used to find where it is written and is never sent to Claude.
-  function snapshot(el) {
-    return { url: location.href, selector: selectorFor(el), tag: el.tagName.toLowerCase(), text: ownText(el), classes: el.getAttribute('class') || '', rules: cssRules(el), ...frameworkInfo(el) };
+  function snapshot(el, text = ownText(el)) {
+    return { url: location.href, selector: selectorFor(el), tag: el.tagName.toLowerCase(), text, classes: el.getAttribute('class') || '', rules: cssRules(el), ...frameworkInfo(el, text) };
   }
 
   function say(message, isError) {
@@ -275,6 +276,8 @@
   // The elements to send: { el, name, pick, mark }. pick is taken at the click, since a re-render can replace the element.
   let marked = [];
   let sending = false;
+  // The element whose words the box shows.
+  let shown = null;
 
   // A modal dialog makes everything outside it unusable, and many others pull focus back in, so the box has to sit in the element's dialog.
   function moveInto(parent) {
@@ -304,13 +307,19 @@
       if (el.isConnected) last = r;
     }
     if (!last) return;
-    // Below the last element, or above it, but always clear of the picker button. On a phone it would cover what you
-    // want to mark next, so there it stays at the bottom.
+    // Below the last element, or above it, but always clear of the picker button. On a phone it would cover what you want
+    // to mark next, so there it stays at the bottom, unless that hides the one element being changed.
+    // Once picking has stopped it goes beside the element; before that it would cover the neighbours still to be marked.
     const h = note.offsetHeight;
+    const w = note.offsetWidth;
     const lowest = innerHeight - h - 60;
-    const top = innerWidth < 480 ? lowest : last.bottom + 8 <= lowest ? last.bottom + 8 : last.top - h - 26;
+    const right = last.right + 12 + w <= innerWidth - 8 ? last.right + 12 : null;
+    const beside = picking ? null : right ?? (last.left - 12 - w >= 8 ? last.left - 12 - w : null);
+    let top = beside !== null ? last.top : last.bottom + 8 <= lowest ? last.bottom + 8 : last.top - h - 26;
+    if (innerWidth < 480) top = marked.length === 1 && last.bottom > lowest && last.top - 26 >= h + 8 ? 8 : lowest;
     note.style.top = `${Math.max(8, Math.min(top, lowest))}px`;
-    note.style.left = `${Math.max(8, Math.min(last.left, innerWidth - note.offsetWidth - 8))}px`;
+    note.style.left = `${beside ?? Math.max(8, Math.min(last.left, innerWidth - w - 8))}px`;
+    panel.follow();
   }
 
   function showMarks() {
@@ -326,7 +335,14 @@
         return chip;
       }),
     );
-    note.style.display = marked.length ? 'block' : 'none';
+    note.style.display = marked.length ? 'flex' : 'none';
+    // Words are changed one element at a time.
+    const only = marked.length === 1 ? marked[0].el : null;
+    if (only !== shown) {
+      shown = only;
+      if (only) panel.open(only);
+      else panel.close();
+    }
     if (!marked.length) {
       noteText.value = '';
       moveInto(document.documentElement);
@@ -436,9 +452,17 @@
     setTimeout(() => (pickedOnRelease = false));
   }, true);
 
+  // Picking stops with the first click, so the second one of a double-click would press the app's own button.
+  let picked = null;
+  const secondPress = (e) => !!picked && !isOurs(e) && e.timeStamp - picked.time < 700 && Math.hypot(e.clientX - picked.x, e.clientY - picked.y) < 6;
+  addEventListener('dblclick', (e) => {
+    if (!secondPress(e) || marked.length !== 1 || marked[0].el !== picked.el) return;
+    panel.edit({ x: e.clientX, y: e.clientY });
+  }, true);
+
   // Stop the app seeing presses while picking, so a picked link or button does nothing.
   const swallow = (e) => {
-    if (!onBlockedToggle(e) && !pickedOnRelease && (!picking || isOurs(e))) return;
+    if (!secondPress(e) && !onBlockedToggle(e) && !pickedOnRelease && (!picking || isOurs(e))) return;
     e.preventDefault();
     e.stopImmediatePropagation();
   };
@@ -483,6 +507,7 @@
     if (!e.shiftKey || e.altKey) setPicking(false);
     if (e.altKey) openInEditor(el, e.shiftKey ? 'css' : 'open');
     else markElement(el, e.shiftKey);
+    picked = e.altKey || e.shiftKey ? null : { el, x: e.clientX, y: e.clientY, time: e.timeStamp };
   }
 
   addEventListener('click', (e) => {
@@ -491,7 +516,7 @@
       setPicking(!picking);
       return;
     }
-    if (pickedOnRelease) return swallow(e);
+    if (pickedOnRelease || secondPress(e)) return swallow(e);
     if (!picking || isOurs(e)) return;
     swallow(e);
     pickAt(e);
@@ -501,24 +526,26 @@
     if (e.altKey && e.shiftKey && e.code === 'KeyX') {
       e.preventDefault();
       setPicking(!picking);
+    } else if (isOurs(e) && panel.key(e)) {
+      e.stopImmediatePropagation();
     } else if (e.key === 'Escape' && (picking || marked.length)) {
       e.preventDefault();
       e.stopImmediatePropagation();
       setPicking(false);
       marked = [];
       showMarks();
-    } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && picking && current) {
+    } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && picking && current && !panel.editing()) {
       e.preventDefault();
       e.stopImmediatePropagation();
       climb(e.key === 'ArrowUp');
-    } else if (e.composedPath().includes(note)) {
-      // Typing a note must not trigger the app's shortcuts.
+    } else if (isOurs(e)) {
+      // Typing in the box must not trigger the app's shortcuts.
       e.stopImmediatePropagation();
       if (e.key === 'Enter' && !e.isComposing && e.composedPath()[0] === noteText) sendMarked();
     }
   }, true);
 
-  for (const type of ['keyup', 'keypress']) addEventListener(type, (e) => e.composedPath().includes(note) && e.stopImmediatePropagation(), true);
+  for (const type of ['keyup', 'keypress']) addEventListener(type, (e) => isOurs(e) && e.stopImmediatePropagation(), true);
 
   const follow = () => {
     if (current) highlight(current);

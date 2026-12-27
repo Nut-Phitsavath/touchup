@@ -26,6 +26,11 @@ function isPage(req, upstream) {
 function toTargetHeaders(headers, targetOrigin) {
   const out = { ...headers, host: new URL(targetOrigin).host, 'accept-encoding': 'identity' };
   if (out.origin) out.origin = targetOrigin;
+  // The browser's own copy of a page names the port the extension had back then, so "not changed" would leave it without a picker.
+  if (['document', 'iframe'].includes(headers['sec-fetch-dest'])) {
+    delete out['if-none-match'];
+    delete out['if-modified-since'];
+  }
   if (out.referer) {
     try {
       const r = new URL(out.referer);

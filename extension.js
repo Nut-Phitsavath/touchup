@@ -2,16 +2,17 @@ const vscode = require('vscode');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { findComponent, isProjectSource, parseSource, findRuleLine, findText, findClasses, ruleDeclarations } = require('./core');
+const { findComponent, isProjectSource, parseSource, findRuleLine, findText, findTexts, findClasses, ruleDeclarations } = require('./core');
 const { startProxy, findOpenPorts, isHttps } = require('./proxy');
 const { matchWorkspaceFile, positionFromStack, stylesheetSource } = require('./sourcemap');
 const { createHandler } = require('./server');
+const { encode, applyEdits, offsetOf } = require('./edits');
 const { readStrings, elementCode, lookupTranslation } = require('./translations');
 
 const BASE_PORT = 5199;
 const PORT_COUNT = 10;
 const PORTS = Array.from({ length: PORT_COUNT }, (_, i) => BASE_PORT + i);
-const PICKER_JS = fs.readFileSync(path.join(__dirname, 'picker.js'));
+const PICKER_JS = require('./pickerSource');
 const SOURCE_GLOB = '**/*.{tsx,jsx,ts,js,json}';
 const CONFIG_JSON = /(?:^|[\\/])(?:package|tsconfig[^\\/]*|[^\\/]*lock)\.json$/;
 
@@ -33,6 +34,12 @@ async function projectSources() {
   const missing = [...cache].filter(([, text]) => text === null).map(([p]) => p);
   await Promise.all(missing.map(async (p) => cache.set(p, await fs.promises.readFile(p, 'utf8').catch(() => ''))));
   return [...cache].map(([p, text]) => ({ path: p, text }));
+}
+
+// The same with what is typed in the editor and not saved yet.
+async function currentSources() {
+  const unsaved = new Map(vscode.workspace.textDocuments.filter((d) => d.isDirty).map((d) => [d.uri.fsPath, d.getText()]));
+  return (await projectSources()).map((f) => ({ path: f.path, text: unsaved.get(f.path) ?? f.text }));
 }
 
 async function locate(components) {
@@ -177,10 +184,7 @@ const stringsOf = new Map();
 async function translationSpots(pick, exact, chain) {
   if (!pick.text) return { certain: false, hits: [] };
   try {
-    const files = await projectSources();
-    const unsaved = new Map(vscode.workspace.textDocuments.filter((d) => d.isDirty).map((d) => [d.uri.fsPath, d.getText()]));
-    const read = files.map(({ path: file, text: saved }) => {
-      const text = unsaved.get(file) ?? saved;
+    const read = (await currentSources()).map(({ path: file, text }) => {
       if (stringsOf.get(file)?.text !== text) {
         // Over 1 MB it is data or a bundle, not a translation file.
         stringsOf.set(file, { text, path: file, rel: vscode.workspace.asRelativePath(file), strings: text.length > 1e6 ? [] : readStrings(text) });
@@ -431,7 +435,138 @@ async function openWithPicker() {
   await openInBrowser(`http://localhost:${proxies.get(targetPort).port}/`);
 }
 
-const RUN = { pick: mention, open: openCode, css: openCss, peek };
+// id -> a place the box may write to. Pages only ever see the id.
+const spots = new Map();
+let lastSpot = 0;
+
+// before: what stands in front of the value, so the same "0" further down after an edit isn't taken for it.
+function offer({ file, source, offset, length, kind, quote }) {
+  const id = `s${++lastSpot}`;
+  spots.set(id, { file, offset, old: source.slice(offset, offset + length), before: source.slice(Math.max(0, offset - 30), offset), kind, quote });
+  if (spots.size > 2000) spots.delete(spots.keys().next().value);
+  return id;
+}
+
+const relative = (file) => vscode.workspace.asRelativePath(file);
+// Outside the workspace the "relative" path stays absolute.
+const mayWrite = (file) => !path.isAbsolute(relative(file)) && isProjectSource(relative(file));
+
+// How the words at an offset are written, which decides how new ones are escaped.
+function writtenAs(source, offset) {
+  const before = source.slice(0, offset).trimEnd();
+  const quote = before.at(-1);
+  if (quote === '{') return { kind: 'number' };
+  if (!/["'`]/.test(quote)) return { kind: 'jsx' };
+  return { kind: before.at(-2) === '=' ? 'attr' : 'string', quote };
+}
+
+function wordPlace(file, source, { offset, length, lang, value }) {
+  const line = source.slice(0, offset).split('\n').length;
+  return { spot: offer({ file, source, offset, length, ...writtenAs(source, offset) }), where: `${relative(file)}:${line}`, lang, value, code: source.split('\n')[line - 1].trim().slice(0, 200) };
+}
+
+// Where the element's words can be changed. 'one': certain, with all its languages. 'choose': the user has to say which.
+// 'data': worked out while the app runs, so there is nothing to change in the code.
+async function findWords(pick) {
+  if (!pick.text) return { state: 'none', places: [] };
+  const exact = await resolveSource(pick, false);
+  if (!exact) return { state: 'data', places: [] };
+  const chain = await resolveChain(pick);
+  // The element's own JSX, or that of a component that got the words as a prop, outermost first. Not what stands beside it.
+  for (const place of [...chain.filter((c) => c.hasText).reverse(), exact]) {
+    if (!place.line || !mayWrite(place.file)) continue;
+    const source = await docText(place.file);
+    const code = elementCode(source, place.line, place.column);
+    const start = source.indexOf(code, offsetOf(source, place.line, 1));
+    const hits = findTexts(source, pick.text).filter((h) => h.offset >= start && h.offset + h.length <= start + code.length);
+    if (hits.length) return { state: hits.length === 1 ? 'one' : 'choose', places: hits.map((h) => wordPlace(place.file, source, { ...h, value: pick.text })) };
+  }
+  const { certain, hits } = await translationSpots(pick, exact, chain);
+  const texts = new Map();
+  for (const h of hits) if (!texts.has(h.file)) texts.set(h.file, await docText(h.file));
+  const translated = hits.filter((h) => mayWrite(h.file)).map((h) => ({ file: h.file, source: texts.get(h.file), offset: offsetOf(texts.get(h.file), h.line, h.column), length: h.length, lang: h.language, value: h.value }));
+  if (certain) return { state: 'one', key: hits[0].key, places: translated.map((h) => wordPlace(h.file, h.source, h)) };
+  // Not tied to the element by its code, so the user decides, even when there is only one. A bare number would match anything.
+  const all = [...translated];
+  if (/\p{L}/u.test(pick.text)) {
+    for (const { path: file, text: source } of await currentSources()) {
+      // The first word tells quickly that a file can't have it.
+      if (source.length > 1e6 || !source.includes(pick.text.split(/[\s&<>"'’]/)[0])) continue;
+      for (const h of findTexts(source, pick.text)) if (!all.some((a) => a.file === file && a.offset === h.offset)) all.push({ file, source, ...h, value: pick.text });
+    }
+  }
+  return all.length ? { state: 'choose', places: all.slice(0, 20).map((h) => wordPlace(h.file, h.source, h)) } : { state: 'data', places: [] };
+}
+
+const inspect = async (pick) => ({ words: await findWords(pick), groups: [] });
+
+// id -> what a save changed, to put it back.
+const saves = new Map();
+let lastSave = 0;
+
+// changes: [{ file, doc, list: [{ offset, old, text }] }]. Each file saved before stays saved; one with unsaved typing is left for the user to save.
+async function writeFiles(changes) {
+  const edit = new vscode.WorkspaceEdit();
+  for (const { doc, list } of changes) {
+    for (const e of list) edit.replace(doc.uri, new vscode.Range(doc.positionAt(e.offset), doc.positionAt(e.offset + e.old.length)), e.text);
+  }
+  const clean = changes.filter(({ doc }) => !doc.isDirty);
+  if (!(await vscode.workspace.applyEdit(edit))) throw new Error('VS Code did not accept the change');
+  for (const { file } of clean) {
+    const saved = await (await vscode.workspace.openTextDocument(vscode.Uri.file(file))).save();
+    if (saved === false) throw new Error(`${relative(file)} is changed in the editor but could not be saved`);
+  }
+  // The watcher that drops old text comes too late for the next look.
+  for (const { file } of changes) if (sources?.has(file)) sources.set(file, null);
+  return { unsaved: clean.length < changes.length };
+}
+
+const openDoc = (file) => vscode.workspace.openTextDocument(vscode.Uri.file(file));
+
+async function save({ edits }) {
+  const files = new Map();
+  for (const { spot, value } of edits) {
+    const s = spots.get(spot);
+    if (!s) throw new Error('this element was picked before the extension restarted. Pick it again');
+    if (!files.has(s.file)) files.set(s.file, []);
+    files.get(s.file).push({ ...s, text: encode(s.kind, value, s.quote) });
+  }
+  const changes = [];
+  for (const [file, list] of files) {
+    const doc = await openDoc(file);
+    const before = doc.getText();
+    const after = applyEdits(before, list);
+    // All or nothing: half of a rename is worse than none.
+    if (after === null) return { changed: relative(file) };
+    changes.push({ file, doc, list, before, after });
+  }
+  const { unsaved } = await writeFiles(changes);
+  const undo = `u${++lastSave}`;
+  // Read back, since saving can also format the file.
+  saves.set(undo, await Promise.all(changes.map(async ({ file, before }) => ({ file, before, after: await docText(file) }))));
+  if (saves.size > 20) saves.delete(saves.keys().next().value);
+  const where = ({ file, list, after }) => list.map((e) => {
+    const shift = list.reduce((n, o) => (o.offset < e.offset ? n + o.text.length - o.old.length : n), 0);
+    return `${relative(file)}:${after.slice(0, e.offset + shift).split('\n').length}`;
+  });
+  return { saved: [...new Set(changes.flatMap(where))], unsaved, undo };
+}
+
+async function undo({ undo: id }) {
+  const files = saves.get(id);
+  if (!files) throw new Error('this is too long ago to undo here. Use Cmd+Z in the file');
+  const changes = [];
+  for (const { file, before, after } of files) {
+    const doc = await openDoc(file);
+    if (doc.getText() !== after) return { changed: relative(file) };
+    changes.push({ file, doc, list: [{ offset: 0, old: after, text: before }] });
+  }
+  await writeFiles(changes);
+  saves.delete(id);
+  return { undone: true };
+}
+
+const RUN = { pick: mention, open: openCode, css: openCss, peek, inspect, save, undo };
 
 const handle = createHandler({
   pickerJs: PICKER_JS,

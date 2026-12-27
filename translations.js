@@ -200,7 +200,7 @@ function lookupTranslation(files, text, codes) {
   const best = Math.max(0, ...matched.map((m) => m.named));
   const confirmed = (m) => best > 0 && m.named === best;
   const kept = matched.filter((m) => confirmed(m) || translated(m.entry)).sort((a, b) => confirmed(b) - confirmed(a) || b.match - a.match);
-  const hit = (e, matches) => ({ key: e.key.join('.'), value: e.value, file: e.file, line: e.line, column: e.column, length: e.length, matches });
+  const hit = (e, matches) => ({ key: e.key.join('.'), value: e.value, file: e.file, line: e.line, column: e.column, length: e.length, language: e.language, matches });
   const confirmedGroups = new Set(kept.filter(confirmed).map((m) => m.entry.group));
   if (confirmedGroups.size !== 1) return { certain: false, hits: kept.map((m) => hit(m.entry, true)) };
   const all = groups.get([...confirmedGroups][0]);

@@ -53,6 +53,14 @@ function parsePicks(raw) {
   return { note: oneLine(raw.note, 1000), picks: raw.picks.slice(0, 10).map(parsePick) };
 }
 
+// What the box saves: new values for places the extension gave out itself. A page never names a file.
+function parseSave(raw) {
+  const edits = raw?.edits;
+  const ok = Array.isArray(edits) && edits.length && edits.length <= 40 && edits.every((e) => /^s\d+$/.test(e?.spot) && typeof e.value === 'string' && e.value.length <= 2000);
+  if (!ok) throw new Error('invalid save');
+  return { edits: edits.map(({ spot, value }) => ({ spot, value })) };
+}
+
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // Commas inside parentheses, as in :is(a, b), don't separate selectors.
@@ -139,21 +147,28 @@ function parseSource(source) {
 const WRITTEN = { '&': '(?:&amp;|&)', '<': '(?:&lt;|<)', '>': '(?:&gt;|>)', '"': '(?:&quot;|\\\\"|")', "'": "(?:&apos;|&#39;|\\\\'|')", '’': '(?:&rsquo;|’)' };
 const SPACE = String.raw`(?:\s|&nbsp;|\{\s*(?:' '|" ")\s*\})+`;
 
-// Where `text` is written in the source, searching `span` lines from fromLine (1-based), as { line, column, length }.
-// A JSX element or a call with its props can run over several lines, hence the span.
 // Only a whole literal counts: text between tags, a quoted string or a number in braces. "New" in <NewBadge> or a class name is code.
-function findText(source, fromLine, text, span = 10) {
-  if (!text) return null;
-  const lines = source.split('\n');
-  const start = lines.slice(0, fromLine - 1).reduce((n, l) => n + l.length + 1, 0);
-  const part = lines.slice(fromLine - 1, fromLine - 1 + span).join('\n');
+function literalPattern(text) {
   const written = text.trim().split(/\s+/).map((word) => word.replace(/[\s\S]/g, (c) => WRITTEN[c] || escapeRegExp(c))).join(SPACE);
   const forms = [
     String.raw`(?<=[>}]\s*)${written}(?=\s*[<{])`,
     String.raw`(?<!\b(?:class|className|aria-[\w-]+)=\{?["'${'`'}]\s*)(?<=(["'${'`'}])\s*)${written}(?=\s*\1)`,
     ...(/^[\d.]+$/.test(text) ? [String.raw`(?<=\{\s*)${written}(?=\s*\})`] : []),
   ];
-  const hit = new RegExp(forms.join('|')).exec(part);
+  return new RegExp(forms.join('|'), 'g');
+}
+
+// Every place `text` is written in the source, as { offset, length }.
+const findTexts = (source, text) => (text ? [...source.matchAll(literalPattern(text))].map((m) => ({ offset: m.index, length: m[0].length })) : []);
+
+// Where `text` is written in the source, searching `span` lines from fromLine (1-based), as { line, column, length }.
+// A JSX element or a call with its props can run over several lines, hence the span.
+function findText(source, fromLine, text, span = 10) {
+  if (!text) return null;
+  const lines = source.split('\n');
+  const start = lines.slice(0, fromLine - 1).reduce((n, l) => n + l.length + 1, 0);
+  const part = lines.slice(fromLine - 1, fromLine - 1 + span).join('\n');
+  const hit = literalPattern(text).exec(part);
   if (!hit) return null;
   const before = source.slice(0, start + hit.index).split('\n');
   return { line: before.length, column: before[before.length - 1].length + 1, length: hit[0].length };
@@ -237,4 +252,4 @@ function findClasses(source, line, column, classes) {
   return found;
 }
 
-module.exports = { parsePicks, findClasses, isAllowedOrigin, isAllowedHost, parsePick, chooseTarget, cleanLogLine, findComponent, isProjectSource, parseSource, findRuleLine, findText, ruleDeclarations };
+module.exports = { parsePicks, findClasses, isAllowedOrigin, isAllowedHost, parsePick, chooseTarget, cleanLogLine, findComponent, isProjectSource, parseSource, findRuleLine, findText, ruleDeclarations, parseSave, findTexts };

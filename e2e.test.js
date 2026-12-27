@@ -57,15 +57,22 @@ async function harness(t, devPort) {
   // Whole sends, with their note.
   const sent = [];
   let failNext = false;
+  // What the box asks about an element and saves: [kind, body], and what each test wants answered.
+  const asked = [];
+  const answers = {};
   const fail = () => (failNext = true);
   const handle = createHandler({
-    pickerJs: fs.readFileSync(path.join(__dirname, 'picker.js')),
+    pickerJs: require('./pickerSource'),
     ports: [],
     ownPort: () => ownPort,
     lastFocused: () => Date.now(),
     log() {},
     run: async (kind, pick) => {
       if (kind === 'peek') return { translation: `key of ${pick.text}` };
+      if (['inspect', 'save', 'undo'].includes(kind)) {
+        asked.push([kind, pick]);
+        return answers[kind] ? answers[kind](pick) : { words: { state: 'none', places: [] } };
+      }
       if (failNext) throw new Error((failNext = false) || 'no luck');
       if (kind === 'pick') sent.push(pick);
       for (const p of kind === 'pick' ? pick.picks : [pick]) picks.push({ kind, pick: p });
@@ -134,6 +141,7 @@ async function harness(t, devPort) {
   const open = async ({ fresh = true } = {}) => {
     picks.length = 0;
     sent.length = 0;
+    asked.length = 0;
     if (fresh) await evaluate('sessionStorage.clear()').catch(() => {});
     await cdp('Page.navigate', { url: pageUrl });
     await until(() => ui('true'), 'the picker to load');
@@ -153,6 +161,10 @@ async function harness(t, devPort) {
     await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
     await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', clickCount: 1, modifiers });
     await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', clickCount: 1, modifiers });
+  };
+  const doubleClick = async (at) => {
+    await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
+    for (const clickCount of [1, 2]) for (const type of ['mousePressed', 'mouseReleased']) await cdp('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount });
   };
   const key = (k, code, keyCode, modifiers = 0) => cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code, windowsVirtualKeyCode: keyCode, modifiers });
   // Moves the mouse onto an element; wheel() then scrolls where the mouse is.
@@ -177,7 +189,7 @@ async function harness(t, devPort) {
   await cdp('Page.navigate', { url: pageUrl });
   await until(() => evaluate("!!document.querySelector('.card')"), 'the first load');
   await sleep(2000);
-  return { picks, errors, evaluate, until, ui, picking, open, click, key, nextPicks, hover, wheel, label, clickAt, shot, press, noteOpen, sent, fail, type, width };
+  return { picks, errors, evaluate, until, ui, picking, open, click, key, nextPicks, hover, wheel, label, clickAt, shot, press, noteOpen, sent, fail, asked, answers, doubleClick, cdp, type, width };
 }
 
 test('picking in a real browser', { skip, timeout: 120000 }, async (t) => {
@@ -187,7 +199,7 @@ test('picking in a real browser', { skip, timeout: 120000 }, async (t) => {
   await vite.listen();
   t.after(() => vite.close());
   const devPort = vite.httpServer.address().port;
-  const { picks, errors, evaluate, until, ui, picking, open, click, key, nextPicks, hover, wheel, label, clickAt, shot, press, noteOpen, sent, fail, type, width } = await harness(t, devPort);
+  const { picks, errors, evaluate, until, ui, picking, open, click, key, nextPicks, hover, wheel, label, clickAt, shot, press, noteOpen, sent, fail, asked, answers, doubleClick, cdp, type, width } = await harness(t, devPort);
 
   await t.test('the picker is on when the page first opens', async () => {
     await open();
@@ -565,6 +577,207 @@ test('picking in a real browser', { skip, timeout: 120000 }, async (t) => {
     assert.equal(await evaluate('window.dialogClicks'), 0);
     await click('#in-dialog');
     assert.equal((await nextPicks(1))[0].pick.selector, '#in-dialog');
+  });
+
+  // Changing words on the page. The extension's side is tested in extension.test.js; here it answers what each test says.
+  const place = (spot, value, where, lang) => ({ spot, value, where, lang, code: `code of ${value}` });
+  const CANCEL = { state: 'one', key: 'cancel', places: [place('s1', 'ຍົກເລີກ', 'src/translations.js:14', 'lo'), place('s2', 'Cancel', 'src/translations.js:7', 'en')] };
+  const middle = (selector, text) => evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); el.scrollIntoView({ block: 'center' }); const range = document.createRange(); range.selectNodeContents(${text ? `[...el.childNodes].find((n) => n.data === ${JSON.stringify(text)})` : 'el'}); const b = range.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+  const fixText = () => ui(`r.getElementById('fix').innerText`);
+  const fields = () => ui(`[...r.querySelectorAll('.field')].map((f) => f.value)`);
+  const focused = () => ui(`r.activeElement?.id || r.activeElement?.className || ''`);
+  const press1 = (text) => ui(`[...r.querySelectorAll('#fix button')].find((b) => b.textContent.startsWith(${JSON.stringify(text)})).click()`);
+  const typing = () => until(async () => (await fields())?.length, 'the words to be ready to type');
+  const answer = (words, save = () => ({ saved: ['src/translations.js:14'], unsaved: false, undo: 'u1' })) => Object.assign(answers, { inspect: () => ({ words }), save, undo: () => ({ undone: true }) });
+  const text = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).textContent`);
+  const saves = () => asked.filter(([kind]) => kind === 'save').map(([, body]) => body.edits);
+
+  await t.test('words: a click still opens the note first, and Enter sends it', async () => {
+    answer(CANCEL);
+    await open();
+    await press('.translated-button');
+    await until(async () => /Edit/.test(await fixText()), 'the words row');
+    assert.match(await fixText(), /Text\s+ຍົກເລີກ\s+Edit/);
+    assert.equal(await focused(), 'note-text');
+    await type('Bigger');
+    await key('Enter', 'Enter', 13);
+    await nextPicks(1);
+    assert.equal(sent[0].note, 'Bigger');
+    assert.equal(asked[0][1].text, 'ຍົກເລີກ');
+  });
+
+  await t.test('words: Edit shows every language, and each is saved to its own place', async () => {
+    answer(CANCEL);
+    await open();
+    await press('.translated-button');
+    await until(async () => /Edit/.test(await fixText()), 'the words row');
+    await press1('Edit');
+    await typing();
+    assert.deepEqual(await fields(), ['ຍົກເລີກ', 'Cancel']);
+    await type('ຍົກເລີກບິນ');
+    await ui(`r.querySelectorAll('.field')[1].select() || r.querySelectorAll('.field')[1].focus()`);
+    await type('Void');
+    await key('Enter', 'Enter', 13);
+    await until(async () => /Saved in src\/translations.js:14/.test(await fixText()), 'the save');
+    assert.deepEqual(saves(), [[{ spot: 's1', value: 'ຍົກເລີກບິນ' }, { spot: 's2', value: 'Void' }]]);
+    await press1('Undo');
+    await until(async () => /Undone/.test(await fixText()), 'the undo');
+    // Hot reload redraws the page a moment later.
+    await evaluate(`document.querySelector('.translated-button').firstChild.data = 'as before'`);
+    await until(async () => /Text\s+as before/.test(await fixText()), 'the row to follow the page');
+    assert.deepEqual(asked.at(-1), ['undo', { undo: 'u1' }]);
+  });
+
+  await t.test('words: a double-click types over them on the page without pressing the button there', async () => {
+    answer(CANCEL);
+    await open();
+    await evaluate(`window.presses = 0; for (const type of ['click', 'dblclick', 'mousedown', 'pointerup']) document.querySelector('.translated-button').addEventListener(type, () => window.presses++)`);
+    await doubleClick(await middle('.translated-button'));
+    await typing();
+    assert.equal(await focused(), 'over');
+    await type('Stop');
+    assert.equal(await text('.translated-button'), 'Stop');
+    assert.deepEqual(await fields(), ['Stop', 'Cancel']);
+    const [a, b] = await evaluate(`(() => { const range = document.createRange(); range.selectNodeContents(document.querySelector('.translated-button')); const o = document.querySelector('[data-element-to-claude]').shadowRoot.getElementById('over').getBoundingClientRect(), w = range.getBoundingClientRect(); return [[o.left, o.top], [w.left, w.top]].map((p) => p.map(Math.round)); })()`);
+    assert.deepEqual(a, b);
+    await key('Enter', 'Enter', 13);
+    await until(async () => /Saved/.test(await fixText()), 'the save');
+    assert.deepEqual(saves(), [[{ spot: 's1', value: 'Stop' }]]);
+    assert.equal(await text('.translated-button'), 'Stop');
+    assert.equal(await evaluate('window.presses'), 0);
+  });
+
+  await t.test('words: Esc puts them back and saves nothing; a second Esc closes the box', async () => {
+    answer(CANCEL);
+    await open();
+    await doubleClick(await middle('.translated-button'));
+    await typing();
+    await type('Stop');
+    await key('Escape', 'Escape', 27);
+    assert.equal(await text('.translated-button'), 'ຍົກເລີກ');
+    assert.equal(await noteOpen(), true);
+    await key('Escape', 'Escape', 27);
+    assert.equal(await noteOpen(), false);
+    assert.deepEqual(saves(), []);
+  });
+
+  await t.test('words: all of them can be deleted and typed anew', async () => {
+    answer(CANCEL);
+    await open();
+    await doubleClick(await middle('.translated-button'));
+    await typing();
+    await key('Backspace', 'Backspace', 8);
+    assert.equal(await text('.translated-button'), '');
+    assert.equal(await focused(), 'over');
+    await type('New');
+    assert.equal(await text('.translated-button'), 'New');
+  });
+
+  await t.test('words: only the text under the pointer is taken, not the number beside it', async () => {
+    answer({ state: 'one', places: [place('s1', 'in a scroll box', 'src/App.jsx:9')] });
+    await open();
+    await doubleClick(await middle('.scroller p', ' in a scroll box'));
+    await typing();
+    assert.equal(asked.at(-1)[1].text, 'in a scroll box');
+    await type('of thirty');
+    assert.equal(await text('.scroller p'), 'Row 1 of thirty');
+  });
+
+  await t.test('words: what is typed survives the app redrawing the element', async () => {
+    answer(CANCEL);
+    await open();
+    await doubleClick(await middle('.translated-button'));
+    await typing();
+    await type('Stop');
+    await evaluate(`(() => { const b = document.querySelector('.translated-button'); b.firstChild.data = 'redrawn'; b.replaceWith(b.cloneNode(true)); })()`);
+    await until(async () => (await focused()) === 'field', 'the box to take over');
+    assert.deepEqual(await fields(), ['Stop', 'Cancel']);
+    await key('Enter', 'Enter', 13);
+    await until(() => saves().length, 'the save');
+    assert.deepEqual(saves(), [[{ spot: 's1', value: 'Stop' }]]);
+  });
+
+  await t.test('words in two files: the list, then both at once', async () => {
+    answer({ state: 'choose', places: [place('s1', 'Iced latte', 'src/menu.js:4'), place('s2', 'Iced latte', 'src/App.jsx:43')] }, () => ({ saved: ['src/menu.js:4', 'src/App.jsx:43'], unsaved: false, undo: 'u1' }));
+    await open();
+    await doubleClick(await middle('.card h3'));
+    await until(async () => /Which one/.test(await fixText()), 'the list');
+    assert.match(await fixText(), /src\/menu.js:4\s+code of Iced latte/);
+    await press1('Change both');
+    await typing();
+    await type('Cold latte');
+    await key('Enter', 'Enter', 13);
+    await until(async () => /Saved in src\/menu.js:4, src\/App.jsx:43/.test(await fixText()), 'the save');
+    assert.deepEqual(saves(), [[{ spot: 's1', value: 'Cold latte' }, { spot: 's2', value: 'Cold latte' }]]);
+  });
+
+  await t.test('words worked out from data: the box says so and offers no Edit', async () => {
+    answer({ state: 'data', places: [] });
+    await open();
+    await doubleClick(await middle('.card h3'));
+    await until(async () => /no words in the code/.test(await fixText()), 'the reason');
+    assert.doesNotMatch(await fixText(), /Edit/);
+  });
+
+  await t.test('words: in a file with unsaved typing the page shows what is saved, and the box says why', async () => {
+    answer(CANCEL, () => ({ saved: ['src/translations.js:14'], unsaved: true, undo: 'u1' }));
+    await open();
+    await doubleClick(await middle('.translated-button'));
+    await typing();
+    await type('Stop');
+    await key('Enter', 'Enter', 13);
+    await until(async () => /unsaved typing/.test(await fixText()), 'the message');
+    assert.equal(await text('.translated-button'), 'ຍົກເລີກ');
+  });
+
+  await t.test('words: when the file changed meanwhile nothing is lost, and it can be saved after another look', async () => {
+    let changed = true;
+    answer(CANCEL, () => (changed ? { changed: 'src/translations.js' } : { saved: ['src/translations.js:15'], unsaved: false, undo: 'u1' }));
+    await open();
+    await doubleClick(await middle('.translated-button'));
+    await typing();
+    await type('Stop');
+    await key('Enter', 'Enter', 13);
+    await until(async () => /nothing was written/.test(await fixText()), 'the message');
+    assert.deepEqual(await fields(), ['Stop', 'Cancel']);
+    changed = false;
+    answers.inspect = () => ({ words: { ...CANCEL, places: [place('s8', 'ຍົກເລີກ', 'src/translations.js:15', 'lo'), place('s9', 'Cancel', 'src/translations.js:8', 'en')] } });
+    await press1('Look again');
+    await until(async () => /Saved in src\/translations.js:15/.test(await fixText()), 'the save');
+    assert.equal(asked.filter(([kind]) => kind === 'inspect').at(-1)[1].text, 'ຍົກເລີກ');
+    assert.deepEqual(saves().at(-1), [{ spot: 's8', value: 'Stop' }]);
+  });
+
+  await t.test('words: typing them never reaches the app, and an error keeps them', async () => {
+    answer(CANCEL, () => { throw new Error('no luck'); });
+    await open();
+    await evaluate(`window.heard = []; for (const type of ['keydown', 'keyup', 'keypress']) addEventListener(type, (e) => window.heard.push(e.key), true)`);
+    await doubleClick(await middle('.translated-button'));
+    await typing();
+    await key('s', 'KeyS', 83);
+    await type('Stop');
+    await key('Enter', 'Enter', 13);
+    await until(async () => /Not saved: no luck/.test(await fixText()), 'the error');
+    assert.deepEqual(await fields(), ['Stop', 'Cancel']);
+    assert.deepEqual(await evaluate('window.heard'), []);
+  });
+
+  await t.test('words: the box stays on screen and off the element, on a phone, a tablet and a desktop', async (t) => {
+    t.after(() => width(1280));
+    answer(CANCEL);
+    for (const w of [375, 768, 1280]) {
+      await width(w);
+      for (const selector of ['.translated-button', '.card h3']) {
+        await open();
+        await doubleClick(await middle(selector));
+        await typing();
+        const [box, button, el] = await ui(`[r.getElementById('note'), r.getElementById('toggle'), document.querySelector('${selector}')].map((b) => { const c = b.getBoundingClientRect(); return { top: c.top, bottom: c.bottom, left: c.left, right: c.right }; })`);
+        const what = `${w} ${selector} ${JSON.stringify([box, button, el])}`;
+        assert.ok(box.left >= 0 && box.right <= w && box.top >= 0 && box.bottom <= button.top, what);
+        assert.ok(box.right <= el.left || box.left >= el.right || box.bottom <= el.top || box.top >= el.bottom, what);
+      }
+    }
+    for (const kind of Object.keys(answers)) delete answers[kind];
   });
 
   await t.test('the page throws no errors', () => {

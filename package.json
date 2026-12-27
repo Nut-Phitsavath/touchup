@@ -59,7 +59,7 @@
     ]
   },
   "scripts": {
-    "test": "node --test core.test.js proxy.test.js sourcemap.test.js server.test.js extension.test.js translations.test.js",
+    "test": "node --test core.test.js proxy.test.js sourcemap.test.js server.test.js extension.test.js translations.test.js edits.test.js",
     "test:e2e": "node --test e2e.test.js",
     "demo:gif": "node scripts/record-demo.js",
     "package": "npx @vscode/vsce package",

@@ -14,6 +14,12 @@ const dictionary = path.join(dir, 'translations.js');
 fs.writeFileSync(dictionary, 'export const translations = {\n  en: { cancel: "Cancel", void: "Voided", ok: "OK" },\n  lo: { cancel: "ຍົກເລີກ", void: "ຍົກເລີກ", ok: "OK" },\n}\n');
 const button = path.join(dir, 'Buttons.jsx');
 fs.writeFileSync(button, 'const a = <b>{t.cancel}</b>\nconst b = <b>{t[key]}</b>\nconst c = <b>{t.ok}</b>\nconst d = <b>{user.name}</b>\nconst e = <b className="h-12 px-4">{user.name}</b>\n');
+const shop = path.join(dir, 'Shop.jsx');
+const menu = path.join(dir, 'menu.js');
+const SHOP = 'const bill = ["Latte"]\nconst a = <b>{name}</b>\nconst b = <b>{price}</b>\nconst c = <Tag label="New" />\nconst d = <b>{a}</b>, e = <b>Go</b>\nconst f = <p><b>Yes</b><i>Yes</i></p>\n';
+const MENU = "export const menu = ['Latte', 'Mocha']\n";
+fs.writeFileSync(shop, SHOP);
+fs.writeFileSync(menu, MENU);
 // path -> text typed in the editor and not saved.
 const unsaved = new Map();
 
@@ -23,7 +29,7 @@ const document = (fsPath) => {
   const lines = text.split('\n');
   const offsetAt = (p) => lines.slice(0, p.line).reduce((n, l) => n + l.length + 1, 0) + p.character;
   const positionAt = (o) => ({ line: text.slice(0, o).split('\n').length - 1, character: o - (text.lastIndexOf('\n', o - 1) + 1) });
-  return { fsPath, uri: uri(fsPath), isDirty: unsaved.has(fsPath), lineCount: lines.length, getText: () => text, lineAt: (n) => ({ text: lines[n], range: n }), offsetAt, positionAt, validatePosition: (p) => p, validateRange: (r) => r };
+  return { fsPath, uri: uri(fsPath), isDirty: unsaved.has(fsPath), save: async () => (fs.writeFileSync(fsPath, unsaved.get(fsPath) ?? text), unsaved.delete(fsPath)), lineCount: lines.length, getText: () => text, lineAt: (n) => ({ text: lines[n], range: n }), offsetAt, positionAt, validatePosition: (p) => p, validateRange: (r) => r };
 };
 
 const disposable = () => ({ dispose() {} });
@@ -39,6 +45,7 @@ const vscode = {
   Uri: { file: uri, parse: (s) => s },
   Position: class { constructor(line, character) { Object.assign(this, { line, character }); } translate(l, c) { return new vscode.Position(this.line + l, this.character + c); } },
   Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
+  WorkspaceEdit: class { edits = []; replace(u, range, text) { this.edits.push({ path: u.fsPath, range, text }); } },
   ViewColumn: { Active: -1, Beside: -2 },
   TabInputText: class {},
   TextEditorRevealType: {},
@@ -48,9 +55,18 @@ const vscode = {
   ThemeColor: class {},
   workspace: {
     asRelativePath: (p) => path.relative(dir, p.fsPath || p),
-    findFiles: async () => [file, dictionary, button].map(uri),
+    findFiles: async () => [file, dictionary, button, shop, menu].map(uri),
     get textDocuments() { return [...unsaved.keys()].map(document); },
     openTextDocument: async (u) => document(u.fsPath),
+    // Like VS Code: positions are those of the text before the edit, and the document is dirty until it is saved.
+    applyEdit: async ({ edits }) => {
+      for (const p of new Set(edits.map((e) => e.path))) {
+        const doc = document(p);
+        const own = edits.filter((e) => e.path === p).map((e) => [doc.offsetAt(e.range.start), doc.offsetAt(e.range.end), e.text]).sort((a, b) => b[0] - a[0]);
+        unsaved.set(p, own.reduce((t, [from, to, text]) => t.slice(0, from) + text + t.slice(to), doc.getText()));
+      }
+      return true;
+    },
     createFileSystemWatcher: () => ({ onDidChange: disposable, onDidCreate: disposable, onDidDelete: disposable, dispose() {} }),
   },
   window: {
@@ -236,4 +252,102 @@ test('a dev server on an unusual port can be chosen when another app is on a usu
   quickPick = async (items) => items.find((i) => /^Other port/.test(i));
   await commands['elementToClaude.open']();
   assert.deepEqual(proxied, [3005]);
+});
+
+const TEXTS = { [dictionary]: fs.readFileSync(dictionary, 'utf8'), [shop]: SHOP, [menu]: MENU };
+const disk = (f) => fs.readFileSync(f, 'utf8');
+const inShop = (line, column, text) => ({ ...pick, text, components: ['Shop'], source: `${shop}:${line}:${column}` });
+// The files as they were, then what the box would show for the element.
+const wordsOf = async (p) => {
+  unsaved.clear();
+  for (const [f, text] of Object.entries(TEXTS)) if (disk(f) !== text) await run('undo', { undo: lastUndo });
+  return (await run('inspect', p)).words;
+};
+let lastUndo;
+const saveAll = async (...edits) => {
+  const r = await run('save', { edits: edits.map(([spot, value]) => ({ spot, value })) });
+  if (r.undo) lastUndo = r.undo;
+  return r;
+};
+
+test('translated words come with every language, and saving writes both files lines in one go', async () => {
+  const words = await wordsOf(translated(1, 'ຍົກເລີກ'));
+  assert.equal(words.state, 'one');
+  assert.equal(words.key, 'cancel');
+  assert.deepEqual(words.places.map((p) => [p.where, p.lang, p.value]), [['translations.js:3', 'lo', 'ຍົກເລີກ'], ['translations.js:2', 'en', 'Cancel']]);
+  const r = await saveAll([words.places[0].spot, 'ຍົກເລີກບິນ'], [words.places[1].spot, 'Void "it"']);
+  assert.deepEqual([r.saved, r.unsaved], [['translations.js:3', 'translations.js:2'], false]);
+  assert.equal(disk(dictionary), TEXTS[dictionary].replace('"ຍົກເລີກ"', '"ຍົກເລີກບິນ"').replace('"Cancel"', '"Void \\"it\\""'));
+  // The new places are right at once, before any file watcher has run.
+  const again = (await run('inspect', translated(1, 'ຍົກເລີກບິນ'))).words;
+  assert.equal(again.places[1].value, 'Void "it"');
+  assert.deepEqual(await run('undo', { undo: r.undo }), { undone: true });
+  assert.equal(disk(dictionary), TEXTS[dictionary]);
+});
+
+test('words in the JSX itself, and in a prop, are one place', async () => {
+  const go = await wordsOf(inShop(5, 28, 'Go'));
+  assert.deepEqual([go.state, go.places.map((p) => [p.where, p.code])], ['one', [['Shop.jsx:5', 'const d = <b>{a}</b>, e = <b>Go</b>']]]);
+  await saveAll([go.places[0].spot, 'Go {now}']);
+  assert.match(disk(shop), /<b>Go &#123;now&#125;<\/b>/);
+  const label = await wordsOf(inShop(4, 11, 'New'));
+  await assert.rejects(saveAll([label.places[0].spot, 'So "new"']), /can't stand inside/);
+  assert.equal(disk(shop), SHOP);
+});
+
+test('a neighbour with the same words is not taken for the element', async () => {
+  assert.equal((await wordsOf(inShop(5, 11, 'Go'))).state, 'choose');
+  const twice = await wordsOf(inShop(6, 11, 'Yes'));
+  assert.deepEqual([twice.state, twice.places.length], ['choose', 2]);
+});
+
+test('words in two files offer both, each with its code, and both can be changed', async () => {
+  const words = await wordsOf(inShop(2, 11, 'Latte'));
+  assert.equal(words.state, 'choose');
+  assert.deepEqual(words.places.map((p) => [p.where, p.code]), [['Shop.jsx:1', 'const bill = ["Latte"]'], ['menu.js:1', "export const menu = ['Latte', 'Mocha']"]]);
+  const r = await saveAll(...words.places.map((p) => [p.spot, "Joe's"]));
+  assert.deepEqual([disk(shop).split('\n')[0], disk(menu)], ['const bill = ["Joe\'s"]', "export const menu = ['Joe\\'s', 'Mocha']\n"]);
+  await run('undo', { undo: r.undo });
+  assert.deepEqual([disk(shop), disk(menu)], [SHOP, MENU]);
+});
+
+test('a price is data, and an element without words has none', async () => {
+  assert.equal((await wordsOf(inShop(3, 11, '₭28,000'))).state, 'data');
+  assert.equal((await wordsOf(inShop(3, 11, ''))).state, 'none');
+});
+
+test('nothing is written when one of the files changed after the pick', async () => {
+  const { places } = await wordsOf(inShop(2, 11, 'Latte'));
+  fs.writeFileSync(menu, '// new line\n' + MENU);
+  assert.deepEqual(await saveAll([places[0].spot, 'Tea'], [places[1].spot, 'Tea']), { changed: 'menu.js' });
+  assert.equal(disk(shop), SHOP);
+  assert.equal(disk(menu), '// new line\n' + MENU);
+  fs.writeFileSync(menu, MENU);
+});
+
+test('a file with unsaved typing is edited but left unsaved', async () => {
+  await wordsOf(pick);
+  unsaved.set(menu, MENU + '// typing');
+  const { places } = (await run('inspect', inShop(2, 11, 'Latte'))).words;
+  const r = await saveAll([places[1].spot, 'Tea']);
+  assert.equal(r.unsaved, true);
+  assert.equal(disk(menu), MENU);
+  assert.equal(unsaved.get(menu), MENU.replace('Latte', 'Tea') + '// typing');
+  await run('undo', { undo: r.undo });
+  assert.equal(unsaved.get(menu), MENU + '// typing');
+  unsaved.clear();
+});
+
+test('undo refuses once something was typed after the save', async () => {
+  const { places } = await wordsOf(inShop(2, 11, 'Latte'));
+  const r = await saveAll([places[1].spot, 'Tea']);
+  unsaved.set(menu, disk(menu) + '// more');
+  assert.deepEqual(await run('undo', { undo: r.undo }), { changed: 'menu.js' });
+  unsaved.clear();
+  assert.deepEqual(await run('undo', { undo: r.undo }), { undone: true });
+});
+
+test('an id the extension never gave out is refused', async () => {
+  await assert.rejects(saveAll(['s999999', 'x']), /pick it again/i);
+  await assert.rejects(run('undo', { undo: 'u999' }), /Cmd\+Z/);
 });

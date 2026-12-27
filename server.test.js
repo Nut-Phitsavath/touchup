@@ -5,7 +5,8 @@ const { createHandler } = require('./server');
 
 const ONE = { url: 'http://localhost:3000/', selector: 'button', tag: 'button' };
 // A click sends a list with a note; Alt+click and hovering send one element.
-const bodyFor = (path) => JSON.stringify(path === '/pick' ? { note: 'bigger', picks: [ONE] } : ONE);
+const BODIES = { '/pick': { note: 'bigger', picks: [ONE] }, '/save': { edits: [{ spot: 's1', value: 'x' }] }, '/undo': { undo: 'u1' } };
+const bodyFor = (path) => JSON.stringify(BODIES[path] || ONE);
 
 async function setup(t, run = async () => {}) {
   const runs = [];
@@ -86,4 +87,19 @@ test('a window still running an older version of the extension is never the targ
   const own = await listen(make(() => own, [old, same], 100));
   const res = await fetch(`http://127.0.0.1:${own}/target`, { headers: { Origin: 'http://localhost:5300' } });
   assert.deepEqual(await res.json(), { port: same });
+});
+
+test('saving and undoing from another website never reach the editor', async (t) => {
+  const { runs, post } = await setup(t);
+  for (const path of ['/inspect', '/save', '/undo']) assert.equal((await post(path, { Origin: 'https://evil.example' })).status, 403);
+  assert.equal(runs.length, 0);
+});
+
+test('a page saves by id and never gets to name a file', async (t) => {
+  const { runs, port } = await setup(t);
+  const save = (body) => fetch(`http://127.0.0.1:${port}/save`, { method: 'POST', headers: { Origin: 'http://localhost:5300' }, body: JSON.stringify(body) });
+  assert.equal((await save({ edits: [{ spot: 's1', value: 'x', file: '/etc/hosts', offset: 0 }] })).status, 200);
+  assert.deepEqual(runs[0].pick, { edits: [{ spot: 's1', value: 'x' }] });
+  for (const bad of [{}, { edits: [] }, { edits: [{ spot: '/etc/hosts', value: 'x' }] }, { edits: [{ spot: 's1' }] }, { edits: [{ spot: 's1', value: 'x'.repeat(2001) }] }, { edits: Array(41).fill({ spot: 's1', value: 'x' }) }]) assert.equal((await save(bad)).status, 400);
+  assert.equal(runs.length, 1);
 });

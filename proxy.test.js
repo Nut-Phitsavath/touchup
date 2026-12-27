@@ -243,3 +243,16 @@ test('a referer from another website is passed on as it is, not dressed up as th
   await fetch(url + '/page', { headers: { Referer: 'https://evil.example/attack' } });
   assert.equal(seen, 'https://evil.example/attack');
 });
+
+// The browser's own copy names the port the extension had when it was saved, where nothing may be listening any more.
+test('a page the browser kept from last time is fetched anew, with the picker of now', async (t) => {
+  const { url } = await setup(t, (req, res) => {
+    if (req.headers['if-none-match'] || req.headers['if-modified-since']) return res.writeHead(304).end();
+    html(PAGE, { ETag: '"1"' })(req, res);
+  });
+  const kept = { 'If-None-Match': '"1"', 'If-Modified-Since': 'Sat, 26 Dec 2026 00:00:00 GMT' };
+  const page = await fetch(url, { headers: { 'Sec-Fetch-Dest': 'document', ...kept } });
+  assert.equal(page.status, 200);
+  assert.ok((await page.text()).includes(TAG));
+  assert.equal((await fetch(url, { headers: { 'Sec-Fetch-Dest': 'script', ...kept } })).status, 304);
+});
