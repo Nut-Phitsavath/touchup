@@ -2,6 +2,7 @@ import { ProductCard } from './components/ProductCard'
 import { SignupForm } from './components/SignupForm'
 import { MemoTag, RefTag } from './components/RefTag'
 import { ShadowWidget } from './components/ShadowWidget'
+import { Translated } from './components/Translated'
 
 const checks = [
   'Click Element to Claude in the status bar. This page opens on port 7473.',
@@ -12,6 +13,7 @@ const checks = [
   'Alt+click "Add to cart", then Enter: ProductCard.jsx opens with Add to cart selected. Type a new label and save.',
   'Alt+click a badge: one list with "New" (App.jsx, where tag="New" is set), each .badge value (background, color…) and the code. Pick background: its value is selected in index.css.',
   'Alt+click the card frame (not its text): a list offers ProductCard.jsx, App.jsx and the .card rule in index.css.',
+  'Alt+click the Lao button: the list has its words from translations.js and the English below. Click it: Claude gets that line too.',
   'Esc stops picking. Alt+Shift+X (click in the page first) starts again.',
   'Pick inside the iframe, the shadow box and the scroll box.',
   'Submit the form, then pick again: picking survives a re-render.',
@@ -61,6 +63,7 @@ export default function App() {
             <p className="tiny">Very small text</p>
             <button className="sold-out" disabled><span>Sold out</span></button>
             <p><RefTag label="With a ref" /> <MemoTag label="Memoized" /></p>
+            <Translated />
           </div>
         </section>
       </main>

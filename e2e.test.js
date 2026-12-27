@@ -13,6 +13,7 @@ const { pathToFileURL } = require('url');
 const { startProxy } = require('./proxy');
 const { findRuleLine, findText, ruleDeclarations } = require('./core');
 const { createHandler } = require('./server');
+const { readStrings, elementCode, lookupTranslation } = require('./translations');
 const { positionFromStack, stylesheetSource } = require('./sourcemap');
 
 const PLAYGROUND = path.join(__dirname, 'playground');
@@ -389,6 +390,34 @@ test('picking in a real browser', { skip, timeout: 120000 }, async (t) => {
     await click('.tiny');
     const [{ pick }] = await nextPicks(1);
     assert.equal(findRuleLine('.tricky, .other {\n  .tiny { color: red; }\n}', pick.rules[0].selector), 2);
+  });
+
+  for (const [selector, key] of [['.translated', 'bill_closed'], ['.translated-button', 'cancel'], ['.icon-direct', 'add_customer'], ['.icon-passed', 'add_customer']]) {
+    await t.test(`${selector}: translated text is traced to its key in the translation file`, async () => {
+      await open();
+      await click(selector);
+      const [{ pick }] = await nextPicks(1);
+      const read = (file) => fs.readFileSync(path.join(PLAYGROUND, file), 'utf8');
+      const places = await Promise.all([pick, ...pick.owners.filter((o) => o.hasText)].map(sourceOf));
+      const codes = places.map((p) => elementCode(read(p.file), p.line, p.column));
+      const rel = 'src/translations.js';
+      const { certain, hits } = lookupTranslation([{ path: rel, rel, strings: readStrings(read(rel)) }], pick.text, codes);
+      assert.equal(certain, true);
+      assert.deepEqual(hits.map((h) => [h.key, h.line]), [[key, 3], [key, 2]]);
+    });
+  }
+
+  await t.test('text beside an icon is sent; text beside other words is not', async () => {
+    await open();
+    await click('.icon-plain');
+    const [{ pick }] = await nextPicks(1);
+    assert.equal(pick.text, 'Print the receipt');
+    const el = await sourceOf(pick);
+    const src = fs.readFileSync(path.join(PLAYGROUND, el.file), 'utf8');
+    assert.equal(findText(src, el.line, pick.text).line, lineOf(el.file, 'Print the receipt').line);
+    await open();
+    await click('.mixed');
+    assert.equal((await nextPicks(1))[0].pick.text, '');
   });
 
   await t.test('in a modal dialog the outline and the picker button stay on top and work', async () => {

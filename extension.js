@@ -6,12 +6,14 @@ const { findComponent, isProjectSource, parseSource, findRuleLine, findText, rul
 const { startProxy, findOpenPorts, isHttps } = require('./proxy');
 const { matchWorkspaceFile, positionFromStack, stylesheetSource } = require('./sourcemap');
 const { createHandler } = require('./server');
+const { readStrings, elementCode, lookupTranslation } = require('./translations');
 
 const BASE_PORT = 5199;
 const PORT_COUNT = 10;
 const PORTS = Array.from({ length: PORT_COUNT }, (_, i) => BASE_PORT + i);
 const PICKER_JS = fs.readFileSync(path.join(__dirname, 'picker.js'));
-const SOURCE_GLOB = '**/*.{tsx,jsx,ts,js}';
+const SOURCE_GLOB = '**/*.{tsx,jsx,ts,js,json}';
+const CONFIG_JSON = /(?:^|[\\/])(?:package|tsconfig[^\\/]*|[^\\/]*lock)\.json$/;
 
 let server = null;
 let port = null;
@@ -25,7 +27,7 @@ let sources = null;
 async function projectSources() {
   if (!sources) {
     const uris = await vscode.workspace.findFiles(SOURCE_GLOB, '**/node_modules/**');
-    sources = new Map(uris.map((u) => u.fsPath).filter((p) => isProjectSource(vscode.workspace.asRelativePath(p))).map((p) => [p, null]));
+    sources = new Map(uris.map((u) => u.fsPath).filter((p) => isProjectSource(vscode.workspace.asRelativePath(p)) && !CONFIG_JSON.test(p)).map((p) => [p, null]));
   }
   const cache = sources;
   const missing = [...cache].filter(([, text]) => text === null).map(([p]) => p);
@@ -168,6 +170,32 @@ async function textSpot(pick, exact, chain) {
   return null;
 }
 
+// path -> the strings read from it, kept until its text changes.
+const stringsOf = new Map();
+
+// The strings in the project's translation files that can be the clicked text, for text that isn't written in the JSX.
+async function translationSpots(pick, exact, chain) {
+  if (!pick.text) return { certain: false, hits: [] };
+  try {
+    const files = await projectSources();
+    const unsaved = new Map(vscode.workspace.textDocuments.filter((d) => d.isDirty).map((d) => [d.uri.fsPath, d.getText()]));
+    const read = files.map(({ path: file, text: saved }) => {
+      const text = unsaved.get(file) ?? saved;
+      if (stringsOf.get(file)?.text !== text) {
+        // Over 1 MB it is data or a bundle, not a translation file.
+        stringsOf.set(file, { text, path: file, rel: vscode.workspace.asRelativePath(file), strings: text.length > 1e6 ? [] : readStrings(text) });
+      }
+      return stringsOf.get(file);
+    });
+    const places = [exact, ...chain.filter((c) => c.hasText)];
+    const codes = await Promise.all(places.map(async (c) => (c.line ? elementCode(await docText(c.file), c.line, c.column) : docText(c.file))));
+    return lookupTranslation(read, pick.text, codes);
+  } catch (err) {
+    log.appendLine(`translation lookup failed: ${err.message}`);
+    return { certain: false, hits: [] };
+  }
+}
+
 // Offers the rule's declarations and selects the chosen value, ready to type over. One declaration opens straight away.
 async function openRule(rule) {
   const decls = ruleDeclarations(await docText(rule.file), rule.line);
@@ -186,6 +214,7 @@ async function openCode(pick) {
     const [allChain, rule] = await Promise.all([resolveChain(pick), resolveRule(pick, false)]);
     const chain = allChain.filter((c) => !(samePath(c.file, exact.file) && c.line === exact.line));
     const spot = await textSpot(pick, exact, chain);
+    const translations = spot ? [] : (await translationSpots(pick, exact, chain)).hits;
     const decls = rule ? ruleDeclarations(await docText(rule.file), rule.line) : [];
     const where = (file, line) => `${vscode.workspace.asRelativePath(file)}:${line}`;
     const lineText = (file, line) => vscode.workspace.openTextDocument(vscode.Uri.file(file)).then((d) => d.lineAt(line - 1).text.trim(), () => '');
@@ -193,6 +222,8 @@ async function openCode(pick) {
     // One list for every small change: the text (first, so Enter edits it), each style value, then the code around it.
     const targets = [
       ...(spot ? [group('Text'), { label: `"${pick.text}"`, description: where(spot.file, spot.line), go: () => openAt(spot.file, spot.line, spot.column, spot.length) }] : []),
+      ...(translations.length ? [group('Text')] : []),
+      ...translations.map((h) => ({ label: `"${h.value.replace(/\s+/g, ' ')}"`, description: `${h.key} · ${where(h.file, h.line)}`, go: () => openAt(h.file, h.line, h.column, h.length) })),
       ...(decls.length ? [group(`Style · ${rule.selector}${rule.shared ? ' (shared: restyles other elements too)' : ''}`)] : []),
       ...decls.map((d) => ({ label: `${d.prop}: ${d.value}`, description: where(rule.file, d.line), go: () => openAt(rule.file, d.line, d.column, d.length) })),
       ...(rule && !decls.length ? [group('Style'), { label: rule.selector, description: where(rule.file, rule.line), go: () => openAt(rule.file, rule.line, 1) }] : []),
@@ -258,8 +289,14 @@ async function mention(pick) {
   if (exact) {
     mentions.push(exact);
     // The call site that passed the clicked text in as a prop (tag="New"), outermost first. Text written in the element itself needs no extra mention.
-    const top = (await resolveChain(pick)).filter((c) => c.hasText).pop();
+    const chain = await resolveChain(pick);
+    const top = chain.filter((c) => c.hasText).pop();
     if (top && !(samePath(top.file, exact.file) && top.line === exact.line)) mentions.push(top);
+    if (!(await textSpot(pick, exact, chain))) {
+      const { certain, hits } = await translationSpots(pick, exact, chain);
+      const lines = hits.filter((h) => h.matches);
+      if (certain && lines.length === 1) mentions.push(lines[0]);
+    }
   } else {
     const found = await locate(pick.components).catch(() => null);
     // Several files declaring the name are all mentioned: Claude can tell which one the page uses.

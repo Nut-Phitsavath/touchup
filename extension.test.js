@@ -10,14 +10,20 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2c-ext-'));
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 const file = path.join(dir, 'Card.jsx');
 fs.writeFileSync(file, 'export function Card() {\n  return <b>\n    Add to\n    cart\n  </b>\n}\n');
+const dictionary = path.join(dir, 'translations.js');
+fs.writeFileSync(dictionary, 'export const translations = {\n  en: { cancel: "Cancel", void: "Voided", ok: "OK" },\n  lo: { cancel: "ຍົກເລີກ", void: "ຍົກເລີກ", ok: "OK" },\n}\n');
+const button = path.join(dir, 'Buttons.jsx');
+fs.writeFileSync(button, 'const a = <b>{t.cancel}</b>\nconst b = <b>{t[key]}</b>\nconst c = <b>{t.ok}</b>\nconst d = <b>{user.name}</b>\n');
+// path -> text typed in the editor and not saved.
+const unsaved = new Map();
 
 const uri = (fsPath) => ({ fsPath });
 const document = (fsPath) => {
-  const text = fs.readFileSync(fsPath, 'utf8');
+  const text = unsaved.get(fsPath) ?? fs.readFileSync(fsPath, 'utf8');
   const lines = text.split('\n');
   const offsetAt = (p) => lines.slice(0, p.line).reduce((n, l) => n + l.length + 1, 0) + p.character;
   const positionAt = (o) => ({ line: text.slice(0, o).split('\n').length - 1, character: o - (text.lastIndexOf('\n', o - 1) + 1) });
-  return { fsPath, lineCount: lines.length, getText: () => text, lineAt: (n) => ({ text: lines[n], range: n }), offsetAt, positionAt, validatePosition: (p) => p, validateRange: (r) => r };
+  return { fsPath, uri: uri(fsPath), isDirty: unsaved.has(fsPath), lineCount: lines.length, getText: () => text, lineAt: (n) => ({ text: lines[n], range: n }), offsetAt, positionAt, validatePosition: (p) => p, validateRange: (r) => r };
 };
 
 const disposable = () => ({ dispose() {} });
@@ -25,6 +31,7 @@ const groups = [];
 const commands = {};
 let quickPick;
 let shown;
+let mentioned = [];
 const vscode = {
   Uri: { file: uri, parse: (s) => s },
   Position: class { constructor(line, character) { Object.assign(this, { line, character }); } translate(l, c) { return new vscode.Position(this.line + l, this.character + c); } },
@@ -38,7 +45,8 @@ const vscode = {
   ThemeColor: class {},
   workspace: {
     asRelativePath: (p) => path.relative(dir, p.fsPath || p),
-    findFiles: async () => [uri(file)],
+    findFiles: async () => [file, dictionary, button].map(uri),
+    get textDocuments() { return [...unsaved.keys()].map(document); },
     openTextDocument: async (u) => document(u.fsPath),
     createFileSystemWatcher: () => ({ onDidChange: disposable, onDidCreate: disposable, onDidDelete: disposable, dispose() {} }),
   },
@@ -52,6 +60,7 @@ const vscode = {
     // Like VS Code: a group has at most one preview tab, and the next preview replaces it.
     showTextDocument: async (doc, { preview, selection, viewColumn }) => {
       shown = selection;
+      mentioned.push(`${path.basename(doc.fsPath)}:${(selection.start?.line ?? selection) + 1}`);
       const group = groups.find((g) => g.viewColumn === viewColumn) || groups[0];
       if (!group.tabs.some((t) => t.input.uri.fsPath === doc.fsPath)) {
         if (preview) group.tabs = group.tabs.filter((t) => !t.isPreview);
@@ -108,6 +117,48 @@ test('Alt+click selects text wrapped over two lines', async () => {
   quickPick = async (items) => items.find((i) => i.label === '"Add to cart"');
   await run('open', pick);
   assert.deepEqual([shown.start.line, shown.start.character, shown.end.line, shown.end.character], [2, 4, 3, 8]);
+});
+
+const translated = (line, text) => ({ ...pick, text, components: [], source: `${button}:${line}` });
+const list = async (p) => {
+  let items;
+  quickPick = async (shownItems) => void (items = shownItems);
+  await run('open', p);
+  return items?.filter((i) => i.label.startsWith('"')).map((i) => `${i.label} ${i.description}`);
+};
+
+test('Alt+click on translated text offers its string, then the other language, and selects the chosen one', async () => {
+  groups.splice(0, 9, { viewColumn: 1, tabs: [] });
+  assert.deepEqual(await list(translated(1, 'ຍົກເລີກ')), ['"ຍົກເລີກ" cancel · translations.js:3', '"Cancel" cancel · translations.js:2']);
+  quickPick = async (items) => items.find((i) => i.label === '"Cancel"');
+  await run('open', translated(1, 'ຍົກເລີກ'));
+  assert.deepEqual([shown.start.line, shown.start.character, shown.end.character], [1, 17, 23]);
+});
+
+test('Alt+click lists every string it could be when no key confirms one, and none for other text', async () => {
+  groups.splice(0, 9, { viewColumn: 1, tabs: [] });
+  assert.deepEqual(await list(translated(2, 'ຍົກເລີກ')), ['"ຍົກເລີກ" cancel · translations.js:3', '"ຍົກເລີກ" void · translations.js:3']);
+  assert.equal(await list(translated(4, 'Bounmy')), undefined);
+});
+
+test('Alt+click follows a translation file that is edited but not saved', async (t) => {
+  groups.splice(0, 9, { viewColumn: 1, tabs: [] });
+  unsaved.set(dictionary, `// one line more\n${fs.readFileSync(dictionary, 'utf8')}`);
+  t.after(() => unsaved.clear());
+  assert.equal((await list(translated(1, 'Cancel')))[0], '"Cancel" cancel · translations.js:3');
+});
+
+test('a click mentions the translation line only when one key and one language fit', async () => {
+  const mentions = async (p) => {
+    groups.splice(0, 9, { viewColumn: 1, tabs: [] });
+    mentioned = [];
+    await run('pick', p);
+    return mentioned;
+  };
+  assert.deepEqual(await mentions(translated(1, 'ຍົກເລີກ')), ['Buttons.jsx:1', 'translations.js:3']);
+  assert.deepEqual(await mentions(translated(2, 'ຍົກເລີກ')), ['Buttons.jsx:2']);
+  assert.deepEqual(await mentions(translated(3, 'OK')), ['Buttons.jsx:3']);
+  assert.deepEqual(await mentions(pick), ['Card.jsx:2']);
 });
 
 test('a dev server on an unusual port can be chosen when another app is on a usual one', async (t) => {

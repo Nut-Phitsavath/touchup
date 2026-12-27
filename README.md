@@ -24,6 +24,8 @@ Run your dev server (`npm run dev`), then click **Element to Claude** in the bot
 
 Text set by a parent component is found where it's written: the "New" on a card badge leads to `tag="New"` in `App.jsx`, not to `{children}` in `Badge.jsx`.
 
+Translated text is found too: Alt+click a button that says "ຍົກເລີກ" and the list has that string in your translation file, with the other languages below it. When several keys share the same words, the key your code names (`t.cancel`, `t("cancel")`) decides; if none is named, you get all of them to choose from.
+
 ## Good to know
 
 - Nothing is added to your project, and no page content goes to Claude: only @-mentions of lines in your own files.

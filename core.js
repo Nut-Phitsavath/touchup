@@ -119,7 +119,7 @@ function findComponent(components, files) {
 }
 
 // Build folders can have any name (Next here writes to .next-editor), and their bundles declare the same components.
-const isProjectSource = (relativePath) => !relativePath.split(/[\\/]/).some((part) => part.startsWith('.') || ['node_modules', 'dist', 'build', 'out'].includes(part));
+const isProjectSource = (relativePath) => !relativePath.split(/[\\/]/).some((part) => part.startsWith('.') || part.startsWith('dist-') || ['node_modules', 'dist', 'build', 'out'].includes(part));
 
 // "src/App.svelte:12:5", "C:\app\Badge.jsx:3" or a bare "src/Card.vue" as the picker sends it, from React 18, Vue or Svelte.
 function parseSource(source) {

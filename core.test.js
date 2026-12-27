@@ -254,3 +254,8 @@ test('ruleDeclarations is not thrown off by // comments', () => {
   const scss = ['.card {', "  // don't: use red;", '  color: blue; // was red', '  margin: 0;', '}'].join('\n');
   assert.deepEqual(ruleDeclarations(scss, 1).map((d) => `${d.prop}=${d.value}@${d.line}:${d.column}`), ['color=blue@3:10', 'margin=0@4:11']);
 });
+
+test('isProjectSource skips build folders with a suffix, not source folders that only look similar', () => {
+  assert.equal(isProjectSource('dist-live/assets/index-CkdgZ66A.js'), false);
+  assert.equal(isProjectSource('src/distance/map.ts'), true);
+});

@@ -96,6 +96,10 @@
   const typeName = (type) => type?.displayName || type?.name || (type?.render && typeName(type.render)) || (type?.type && typeName(type.type)) || '';
   const nameOf = (o) => o.name || typeName(o.type);
 
+  // A prop's text. Children can be a list: <Button><Plus /> Add</Button> passes an icon, a space and "Add".
+  const isWord = (v) => typeof v === 'string' || typeof v === 'number';
+  const wordsIn = (v) => (Array.isArray(v) ? v.filter(isWord).join('') : isWord(v) ? String(v) : '').trim();
+
   function reactInfo(el) {
     for (let n = el; n; n = parentOf(n)) {
       const key = Object.keys(n).find((k) => k.startsWith('__reactFiber$'));
@@ -117,7 +121,7 @@
         const name = nameOf(o);
         const stack = o._debugStack?.stack || o.debugStack?.stack;
         const props = o.memoizedProps || o.props || {};
-        const hasText = !!text && Object.values(props).some((v) => (typeof v === 'string' || typeof v === 'number') && String(v).trim() === text);
+        const hasText = !!text && Object.values(props).some((v) => wordsIn(v) === text);
         if (stack) owners.push({ name, stack, hasText });
       }
       const s = fiber._debugSource;
@@ -204,9 +208,10 @@
       .map(({ file, selector, direct }) => ({ file, selector, shared: !direct }));
   }
 
-  // The text of an element with no child elements, short enough to be a literal in the source ("New", "Add to cart").
+  // The text of an element with nothing but icons beside it, short enough to be a literal in the source ("New", "Add to cart").
   function ownText(el) {
-    const t = el.children.length ? '' : (el.textContent || '').trim();
+    const wordless = (c) => c.localName === 'svg' || !c.textContent.trim();
+    const t = [...el.children].every(wordless) ? [...el.childNodes].map((n) => (n.nodeType === Node.TEXT_NODE ? n.data : '')).join('').trim() : '';
     return t.length <= 120 ? t : '';
   }
 
