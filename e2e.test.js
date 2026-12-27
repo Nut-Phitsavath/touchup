@@ -1764,6 +1764,54 @@ span.badge { font-size: 13px; color: #000; padding-left: 9px; word-spacing: 1px 
     assert.ok((await rows()).some((x) => x.startsWith('max-width: ')) && !(await rows()).some((x) => x.startsWith('min-width: ')));
   });
 
+  // A reset sets the margin of every element, and pulling at one must not move the page.
+  const reset = () => fs.writeFileSync(SHEET, ORIGINAL.replace('* { box-sizing: border-box; }', '* { box-sizing: border-box; margin: 0; padding: 0; }'));
+  await t.test('spacing: a reset for the whole page is not what a drag changes', async (t) => {
+    t.after(forget);
+    reset();
+    styles();
+    await open();
+    await pickStyles('.header');
+    const others = [await computed('h2', 'margin-bottom'), await computed('.footer', 'margin-bottom')];
+    await drag('margin-bottom', 0, 12);
+    assert.equal(await computed('.header', 'margin-bottom'), '12px');
+    assert.deepEqual([await computed('h2', 'margin-bottom'), await computed('.footer', 'margin-bottom')], others);
+    assert.doesNotMatch(await fixText(), /Changes all/);
+    await enter();
+    await until(async () => /Saved in/.test(await fixText()), 'the save');
+    assert.deepEqual(styleSaves(), [[['.header|+', 'margin-bottom: 12px']]]);
+  });
+
+  await t.test('spacing: with nothing but a reset, an element without a class can not be pulled', async (t) => {
+    t.after(forget);
+    reset();
+    styles();
+    await open();
+    await pickStyles('h2');
+    assert.ok(await ui(`${HANDLE('margin-bottom')}.classList.contains('locked')`));
+    await drag('margin-bottom', 0, 12);
+    assert.equal(await computed('h2', 'margin-bottom'), '0px');
+    assert.equal(await computed('.footer', 'margin-bottom'), '0px');
+  });
+
+  await t.test('spacing: beside a reset, a new Tailwind class goes on the element, also when it only has classes like flex', async (t) => {
+    t.after(forget);
+    reset();
+    styles();
+    const { inspect } = answers;
+    answers.inspect = (body) => {
+      const { words, groups } = inspect(body);
+      return { words, groups: groups.filter((g) => g.selector === '*'), classes: [{ where: 'src/App.jsx:26', at: 's0', add: 'new', classes: [{ value: 'flex', spot: 'flex' }] }] };
+    };
+    await open();
+    await evaluate(`(document.head.append(Object.assign(document.createElement('style'), { textContent: '.flex { display: flex }' })), document.querySelector('.header').classList.add('flex'))`);
+    await pickStyles('.header');
+    await drag('margin-bottom', 0, 12);
+    assert.match(await evaluate(`document.querySelector('.header').className`), /mb-3/);
+    assert.equal(await computed('.header', 'margin-bottom'), '12px');
+    assert.equal(await computed('.footer', 'margin-bottom'), '0px');
+  });
+
   await t.test('spacing: Tailwind goes by its own steps, and a new class shows before it is saved', async (t) => {
     t.after(forgetClasses);
     tailwind();

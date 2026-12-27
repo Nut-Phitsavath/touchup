@@ -425,6 +425,21 @@ test('the classes of the element come with their place, each from the string it 
   assert.equal(disk(tagged), TAGGED.replace("px-4 '", "px-5 gap-2 '").replace('font-bold', 'font-black'));
 });
 
+test('an element that a library makes, like <motion.div>, is found where the project writes it', async (t) => {
+  // Generated 3:1 is Tagged.jsx 3:10.
+  const map = Buffer.from(JSON.stringify({ version: 3, sources: ['Tagged.jsx'], mappings: ';;AAES' })).toString('base64');
+  const server = new (require('http').Server)((_, res) => res.end(`a\nb\nc\n//# sourceMappingURL=data:application/json;base64,${map}`));
+  await new Promise((done) => server.listen(0, 'localhost', done));
+  t.after(() => server.close());
+  const at = `http://localhost:${server.address().port}`;
+  fs.writeFileSync(tagged, TAGGED);
+  const inLibrary = `Error\n    at MotionDOMComponent (${at}/node_modules/motion.js:9:9)`;
+  const owners = [{ name: 'motion.b', stack: `Error\n    at Chip (${at}/Tagged.js:3:12)`, hasText: false }];
+  const { classes } = await run('inspect', { ...pick, text: '', components: ['motion.b', 'Chip'], source: '', stack: inLibrary, classes: 'h-12 px-4 font-bold', owners });
+  // The owner tells the page which other elements come from this line: in the library, all of them do.
+  assert.deepEqual(classes.map((g) => [g.where, g.owner, g.classes.map((c) => c.value)]), [['Tagged.jsx:3', 0, ['h-12', 'px-4']], ['Tagged.jsx:3', 0, ['font-bold']]]);
+});
+
 test('a class with a space or a quote in it is refused', async () => {
   const [first] = await classesOf('h-12 px-4');
   for (const bad of ['a b', "a'b", '', 'a{b}']) await assert.rejects(saveAll([first.classes[0].spot, bad]), undefined, bad);

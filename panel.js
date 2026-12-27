@@ -308,6 +308,9 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     return [sideName(kind, side), ...(kind === 'gap' ? [] : [`${kind}-${LOGICAL[side][rtl() && LOGICAL[side][1] ? 1 : 0]}`])];
   };
 
+  // A rule for tags or *, without a class or an id. It can be about the whole page.
+  const forTags = (group) => !group.classes && splitSelectors(group.selector).every((s) => { const [ids, names] = specificity(s); return !ids && !names; });
+
   // What in the code sets a side: { group, decl, sides, text, value, name, step }, { missing } with the group a new line goes in,
   // or { locked } with the reason why it can't be dragged.
   function source(kind, side) {
@@ -324,6 +327,8 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
         const value = tries.get(decl.spot)?.value ?? decl.value;
         const part = group.classes ? sideClass(value, rtl()) : sidePart(decl.prop, value, side, rtl());
         if (!part?.sides.includes(side) || (part.kind && part.kind !== kind)) continue;
+        // A reset is not where this element gets its spacing from: a drag gives it a value of its own.
+        if (group.live && group.live.same.length > 1 && forTags(group) && (group.selector.includes('*') || parseFloat(part.text) === 0)) continue;
         // Full width stays: a max-width beside it can still shrink on a phone.
         if (kind === 'size' && /^(?:100%|full)$/.test(part.text)) continue;
         found.push({ group, decl, classes: group.classes, sides: part.sides, text: part.text, value, free: part.free, name: group.classes ? value : decl.prop });
@@ -334,8 +339,10 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     const holds = (s) => names.some((n) => s.decl.sets.has(n) && Math.abs(parseFloat(getComputedStyle(el).getPropertyValue(n)) - now) < 1);
     const best = kind === 'size' ? found.find(holds) || found[0] : found.sort((a, b) => a.sides.length - b.sides.length)[0];
     if (!best) {
-      const group = groups.find((g) => g.classes && g.add && g.decls.some((d) => !d.plain && d.sets.size)) || groups.find((g) => !g.classes && g.add && g.live.same.length === 1) || groups.find((g) => !g.classes && g.add) || groups.find((g) => g.add);
-      return group ? { missing: true, group, classes: group.classes, name, sides: [side], step: group.classes ? 4 : 1 } : { locked: 'no rule here to put it in', name, sides: [side], text: '' };
+      const own = groups.filter((g) => g.add && !(g.live?.same.length > 1 && forTags(g)));
+      const styled = (g) => g.decls.some((d) => d.sets.size);
+      const group = own.find((g) => g.classes && g.decls.some((d) => !d.plain && d.sets.size)) || own.find((g) => !g.classes && g.live.same.length === 1) || own.find((g) => !g.classes) || own.find((g) => g.classes && styled(g)) || own[0];
+      return group ? { missing: true, group, classes: group.classes, name, sides: [side], step: group.classes ? 4 : 1 } : { locked: 'no class here to put it on', name, sides: [side], text: '' };
     }
     if (!best.decl.spot) return { ...best, locked: `change it in ${best.group.where}` };
     if (best.classes ? dragClass(best.value, 0) === null : dragLength(best.text, 0, 1, -Infinity) === null) return { ...best, locked: `${best.text} can only be changed in the box` };

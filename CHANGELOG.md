@@ -4,6 +4,7 @@
 
 - Drag an element's padding, margin, gap and size on the page. The value in your CSS, or the Tailwind class, follows, and Enter saves it.
 - Sides that share a number move together. Alt or **Only left** changes one side, and Shift moves by 10.
+- Fixed: elements that a library makes, such as framer-motion's `<motion.div>`, are found on their line in your code, with their classes.
 - Fixed: two properties added to the same rule in one save could be written in the wrong order.
 - Fixed: after a save or undo, a class such as `ticket` could show up as a value to change.
 - Fixed: the outline follows the element when hot reload or a loading image moves it, and the box stays where it is through a save and an undo.

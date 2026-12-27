@@ -87,6 +87,13 @@ const io = (get = fetchText) => ({ fetchText: get, readFile: (f) => fs.promises.
 // The picked element's file and line in the workspace. null means fall back to the component-name search.
 // A file without a line (Vue) comes back with line null.
 async function resolveSource(pick, ask) {
+  const own = await ownSource(pick, ask);
+  if (own) return own;
+  // An element that a library makes, like <motion.div>: the nearest place in the project that uses it.
+  const [use] = await resolveChain(pick);
+  return use ? { file: use.file, line: use.line, column: use.column, owner: use.owner } : null;
+}
+async function ownSource(pick, ask) {
   try {
     let pos = await positionFromStack(pick.stack, io());
     if (!pos) {
