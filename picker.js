@@ -414,13 +414,35 @@
     toastTimer = setTimeout(() => (toast.style.display = 'none'), isError ? 6000 : 2500);
   }
 
+  // Without hot reload the page would not follow an undo. Vite and Next.js bring their own.
+  async function reloadSheets() {
+    if (document.querySelector('script[src*="/@vite/client"], script[src*="/_next/"]')) return;
+    const sheets = [...document.querySelectorAll('link[rel~="stylesheet"]')].filter((l) => l.href && new URL(l.href).origin === location.origin);
+    await Promise.all(sheets.map((old) => new Promise((done) => {
+      const link = old.cloneNode();
+      const url = new URL(old.href);
+      url.searchParams.set('touchup', Date.now());
+      link.href = url;
+      link.onload = () => done(old.remove());
+      link.onerror = () => done(link.remove());
+      old.after(link);
+    })));
+  }
+
+  // A page that a window opened belongs to that window, which has its project. Other pages go to the window used last.
+  async function windowPort() {
+    if (startOn && (await fetch(`http://127.0.0.1:${OWN_PORT}/status`).then((r) => r.ok, () => false))) return OWN_PORT;
+    return (await api('/target').then((r) => r.json())).port;
+  }
+
   // mode is 'pick' (mention in Claude), 'open' (the JSX), 'css' (the stylesheet rule) or 'peek' (what is known about its text).
   async function post(mode, body) {
-    const { port } = await api('/target').then((r) => r.json());
+    const port = await windowPort();
     if (mode === 'save') body = { ...body, name: marked[0]?.name.slice(0, 80) };
     const res = await fetch(`http://127.0.0.1:${port}/${mode}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const answer = await res.json();
     if (!res.ok) throw new Error(answer.error || `HTTP ${res.status}`);
+    if (mode === 'undo' || mode === 'redo') await reloadSheets();
     if (['save', 'undo', 'redo'].includes(mode)) bar.refresh();
     return answer;
   }

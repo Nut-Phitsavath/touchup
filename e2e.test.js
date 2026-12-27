@@ -53,7 +53,7 @@ async function sourceOf({ stack }) {
 }
 
 // The extension endpoint, the proxy in front of devPort, and headless Chrome on the proxied page, with helpers to drive it.
-async function harness(t, devPort) {
+async function harness(t, devPort, { ports = [] } = {}) {
   // The extension's endpoint, recording picks.
   const picks = [];
   // Whole sends, with their note.
@@ -65,7 +65,7 @@ async function harness(t, devPort) {
   const fail = () => (failNext = true);
   const handle = createHandler({
     pickerJs: require('./pickerSource'),
-    ports: [],
+    ports,
     ownPort: () => ownPort,
     lastFocused: () => Date.now(),
     log() {},
@@ -742,7 +742,7 @@ test('picking in a real browser', { skip, timeout: 120000 }, async (t) => {
     answer({ state: 'data', places: [] });
     await open();
     await doubleClick(await middle('.card h3'));
-    await until(async () => /no words in the code/.test(await fixText()), 'the reason');
+    await until(async () => /weren't found in the code/.test(await fixText()), 'the reason');
     assert.doesNotMatch(await fixText(), /Edit/);
   });
 
@@ -2275,6 +2275,66 @@ function killTree(child) {
 
 // Next renders Server Components from compiled chunks on disk, bundles React under other chunk names,
 // and serves CSS as built files: each of those has its own check here.
+// No framework and no hot reload: a folder with an HTML file, served as it is.
+test('a plain HTML page', { skip, timeout: 60000 }, async (t) => {
+  let css = '.card { padding: 30px; }\n';
+  const files = http.createServer((req, res) => {
+    const sheet = req.url.startsWith('/style.css');
+    res.writeHead(200, { 'Content-Type': sheet ? 'text/css' : 'text/html; charset=utf-8', 'Last-Modified': 'Sat, 26 Dec 2020 00:00:00 GMT' });
+    res.end(sheet ? css : '<!doctype html><link rel="stylesheet" href="style.css"><h1 class="card">Hello there</h1>');
+  });
+  await new Promise((r) => files.listen(0, 'localhost', r));
+  t.after(() => (files.close(), files.closeAllConnections()));
+  // Another VS Code window, with another project, that was used later.
+  const strayed = [];
+  let otherPort;
+  const other = http.createServer(createHandler({ pickerJs: '', ports: [], ownPort: () => otherPort, lastFocused: () => Date.now() + 1e6, log() {}, onError() {}, run: async (kind) => (strayed.push(kind), { words: { state: 'data', places: [] }, groups: [], classes: [] }) }));
+  await new Promise((r) => other.listen(0, '127.0.0.1', r));
+  t.after(() => (other.close(), other.closeAllConnections()));
+  otherPort = other.address().port;
+  const { evaluate, until, ui, press, answers, errors, cdp } = await harness(t, files.address().port, { ports: [otherPort] });
+  const url = await evaluate('location.href');
+  const open = async () => {
+    await cdp('Page.navigate', { url: 'about:blank' });
+    await cdp('Page.navigate', { url });
+    await until(() => ui("!!r.getElementById('bar')").catch(() => false), 'the bar');
+    await until(() => evaluate("document.readyState === 'complete'"), 'the page');
+  };
+  const padding = () => evaluate("getComputedStyle(document.querySelector('.card')).paddingTop");
+  let undone = false;
+  answers.changes = () => ({ changes: undone ? [] : [{ id: 'u1', lines: [{ prop: 'padding', from: '10px', to: '30px' }], where: 'style.css:1', at: 's1', name: 'h1.card' }], redo: undone, git: false });
+  answers.undo = () => ((undone = true), (css = '.card { padding: 10px; }\n'), { undone: true });
+  answers.redo = () => ((undone = false), (css = '.card { padding: 30px; }\n'), { redone: true, saved: ['style.css:1'] });
+  answers.inspect = () => ({ words: { state: 'data', places: [] }, groups: [], classes: [] });
+
+  await t.test('an undo and a redo show on the page without a refresh, once each', async () => {
+    await open();
+    await until(() => ui(`r.getElementById('undo').getAttribute('aria-disabled') === 'false'`), 'the change');
+    assert.equal(await padding(), '30px');
+    await ui(`r.getElementById('undo').click()`);
+    await until(async () => (await padding()) === '10px', 'the undo on the page');
+    await until(() => ui(`r.getElementById('redo').getAttribute('aria-disabled') === 'false'`), 'the redo button');
+    await ui(`r.getElementById('redo').click()`);
+    await until(async () => (await padding()) === '30px', 'the redo on the page');
+    assert.equal(await evaluate("document.querySelectorAll('link[rel=stylesheet]').length"), 1);
+  });
+
+  await t.test('a refresh shows what is in the file, not what the browser kept', async () => {
+    css = '.card { padding: 50px; }\n';
+    await open();
+    assert.equal(await padding(), '50px');
+  });
+
+  await t.test('the page asks the window that opened it, not the one used last', () => assert.deepEqual(strayed, []));
+
+  await t.test('words that were not found are not said to be worked out by the app', async () => {
+    await ui(`r.getElementById('toggle').click()`);
+    await press('.card');
+    await until(() => ui(`/weren't found in the code/.test(r.getElementById('fix').textContent)`), 'the sentence');
+    assert.deepEqual(errors, []);
+  });
+});
+
 test('picking in a real Next.js app', { skip: skipNext, timeout: 240000 }, async (t) => {
   let devPort = await freePort();
   const next = spawn(process.execPath, [NEXT_BIN, 'dev', '-p', String(devPort)], { cwd: NEXT_APP, detached: process.platform !== 'win32' });

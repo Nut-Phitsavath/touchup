@@ -1003,7 +1003,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
       if (words.state !== 'data') line.append(button('Edit', () => edit()));
     }
     told = said ? { text: said, buttons: undo ? [button('Undo', undo)] : [] } : null;
-    draw(line.childNodes.length && line, words?.state === 'data' && make('p', '', 'Worked out while the app runs, so there are no words in the code to change. A note still works.'), ...groups.flatMap(groupParts), make('div', 'end'));
+    draw(line.childNodes.length && line, words?.state === 'data' && make('p', '', "These words weren't found in the code, so they can't be changed here. A note still works."), ...groups.flatMap(groupParts), make('div', 'end'));
     drawEnd();
     drawHandles();
   }

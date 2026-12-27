@@ -256,3 +256,12 @@ test('a page the browser kept from last time is fetched anew, with the picker of
   assert.ok((await page.text()).includes(TAG));
   assert.equal((await fetch(url, { headers: { 'Sec-Fetch-Dest': 'script', ...kept } })).status, 304);
 });
+
+test('a file sent without caching rules is checked again on a refresh, so a saved change shows', async (t) => {
+  const { url } = await setup(t, (req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/css', 'Last-Modified': 'Sat, 26 Dec 2026 00:00:00 GMT', ...(req.url === '/own.css' ? { 'Cache-Control': 'max-age=60' } : {}) });
+    res.end('a{}');
+  });
+  assert.equal((await fetch(`${url}/style.css`)).headers.get('cache-control'), 'no-cache');
+  assert.equal((await fetch(`${url}/own.css`)).headers.get('cache-control'), 'max-age=60');
+});

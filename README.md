@@ -71,7 +71,7 @@ Text set by a parent component is found where it's written: the "New" on a card 
 - Notes are pasted into the Claude tab, and copied text is put back afterwards. A copied file or image is lost, so paste it first. With Claude in the side bar, the note waits on the clipboard for you to paste.
 - Your site opens on a different port (e.g. `localhost:5300` for 3000). Local storage, and links hardcoded to the old port, don't carry over.
 - In Cursor, use this button rather than Cursor's own add-to-chat, which sends to Cursor's chat.
-- With several editor windows open, a pick goes to the one you used last.
+- With several editor windows open, a page belongs to the window you opened it from. Open it from the window that has the project.
 - Local folders only for now: remote windows (WSL, SSH, Dev Containers) aren't supported.
 - If something goes wrong, the **Touchup** channel in the Output panel shows what happened.
 
@@ -82,6 +82,7 @@ Text set by a parent component is found where it's written: the "New" on a card 
 | React 19: Vite, Next.js 15+ with Turbopack (Server and Client Components) | The exact JSX line of the element |
 | Next.js with webpack | The line where the component is declared |
 | React 18, Vue 3, Svelte 4/5 *(early support, not yet tested on real apps)* | The JSX or template line (Vue: the `.vue` file) |
+| Plain HTML, served on localhost | The CSS rule. Values, spacing and align can be changed; words can't yet |
 
 CSS rules are found in plain CSS, Sass and Less files, including Next.js's built CSS. Nested rules count too. Tailwind classes are found in the class strings of the element and of the components around it (tested with Tailwind 4). Inline styles and CSS-in-JS live in the JSX, so the source line already covers them.
 

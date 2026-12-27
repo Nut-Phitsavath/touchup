@@ -73,6 +73,8 @@ function startProxy({ targetPort, scriptUrl, port, secure = false }) {
         const headers = { ...upstream.headers };
         for (const h of BLOCKING_HEADERS) delete headers[h];
         if (headers.location) headers.location = rewriteLocation(headers.location, targetPort, req.headers.host);
+        // Plain file servers set no rule, and the browser would keep the old stylesheet through a refresh.
+        headers['cache-control'] ??= 'no-cache';
         const inject = isPage(req, upstream);
         if (inject) delete headers['content-length'];
         res.writeHead(upstream.statusCode, upstream.statusMessage, headers);

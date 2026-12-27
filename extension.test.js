@@ -63,7 +63,7 @@ const vscode = {
     get workspaceFolders() { return [{ uri: uri(dir) }]; },
     getWorkspaceFolder: () => ({ uri: uri(dir) }),
     asRelativePath: (p) => path.relative(dir, p.fsPath || p),
-    findFiles: async (glob) => (glob.endsWith('.css') ? [sheet] : [file, dictionary, button, shop, menu, tagged]).map(uri),
+    findFiles: async (glob) => glob.includes('package.json') ? (glob.includes('*.html') ? [uri(path.join(dir, 'index.html'))] : []) : (glob.endsWith('.css') ? [sheet] : [file, dictionary, button, shop, menu, tagged]).map(uri),
     get textDocuments() { return [...unsaved.keys()].map(document); },
     openTextDocument: async (u) => document(u.fsPath),
     // Like VS Code: positions are those of the text before the edit, and the document is dirty until it is saved.
@@ -102,12 +102,14 @@ const vscode = {
     setStatusBarMessage: (m) => messages.push(m),
     createOutputChannel: () => ({ appendLine() {}, dispose() {} }),
     createTextEditorDecorationType: disposable,
-    createStatusBarItem: () => ({ show() {}, dispose() {} }),
+    createStatusBarItem: () => ({ show: () => void (buttonShown = true), dispose() {} }),
     onDidChangeWindowState: disposable,
   },
   commands: { executeCommand: async (name) => executed(name), registerCommand: (name, fn) => ((commands[name] = fn), { dispose() {} }) },
   env: { clipboard: { readText: async () => clipboard, writeText: async (t) => void (clipboard = t) } },
 };
+
+let buttonShown = false;
 
 const load = Module._load;
 Module._load = (name, ...rest) => (name === 'vscode' ? vscode : load(name, ...rest));
@@ -649,3 +651,5 @@ test('Send all mentions the notes file once, with what to do', async (t) => {
   assert.deepEqual(mentioned.map((m) => m.split(':')[0]), ['ui-notes.md']);
   assert.deepEqual(pasted, [' Work through the open notes and tick each one off when it is done.']);
 });
+
+test('the button shows in a plain HTML project too', () => assert.equal(buttonShown, true));

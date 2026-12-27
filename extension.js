@@ -920,8 +920,8 @@ function activate(context) {
   button.tooltip = 'Open your dev server with the element picker';
   button.command = 'elementToClaude.open';
   context.subscriptions.push(button);
-  // Only web projects get the button; the command palette entry works everywhere.
-  vscode.workspace.findFiles('**/package.json', '**/node_modules/**', 1).then((found) => found.length && button.show());
+  // Only web projects get the button, plain HTML ones included; the command palette entry works everywhere.
+  vscode.workspace.findFiles('**/{package.json,*.html}', '**/node_modules/**', 1).then((found) => found.length && button.show());
 
   // Each Cursor window takes its own port. /target routes a pick to the one focused last.
   (async () => {
