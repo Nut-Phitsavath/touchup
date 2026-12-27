@@ -699,7 +699,10 @@ async function save({ edits }) {
     if (!s || s.kind === 'place') throw new Error(GONE);
     const text = encode(s.kind, value, s.quote);
     if (!files.has(s.file)) files.set(s.file, []);
-    files.get(s.file).push({ ...s, text: s.around ? s.around.join(text) : text });
+    // A second new line for the same rule goes after the first, which has already closed the line before it.
+    const first = s.around && files.get(s.file).find((e) => e.around && e.offset === s.offset);
+    if (first) first.text += s.around.join(text).replace(/^;/, '');
+    else files.get(s.file).push({ ...s, text: s.around ? s.around.join(text) : text });
   }
   const changes = [];
   for (const [file, list] of files) {

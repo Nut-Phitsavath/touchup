@@ -1190,6 +1190,21 @@ span.badge { font-size: 13px; color: #000; padding-left: 9px; word-spacing: 1px 
     assert.equal(names.at(-1), 'Classes');
   });
 
+  await t.test('classes: a hot reload while the place is looked up does not make them values', async (t) => {
+    t.after(forget);
+    styles();
+    const { inspect } = answers;
+    answers.inspect = async (body) => {
+      await evaluate(`(() => { for (const s of document.querySelectorAll('style')) if (s.textContent.includes('.header')) s.textContent += ' '; })()`);
+      return { ...inspect(body), classes: [{ where: 'src/App.jsx:26', at: 's0', add: 's1', classes: [{ value: 'header', spot: 's2' }] }] };
+    };
+    await open();
+    await pickStyles('.header');
+    const names = (await rows()).filter((r) => !r.includes(': '));
+    assert.equal(names[0], '.header');
+    assert.equal(names.at(-1), 'Classes');
+  });
+
   await t.test('classes: arrows preview the next step on every element from that line, also without CSS for it, and Escape puts it back', async (t) => {
     t.after(forgetClasses);
     tailwind();
@@ -1418,6 +1433,358 @@ span.badge { font-size: 13px; color: #000; padding-left: 9px; word-spacing: 1px 
       for (const b of [list, count, toggle]) assert.ok(b.left >= 0 && b.right <= w && b.top >= 0 && b.bottom <= 640, what);
       assert.ok(count.right <= toggle.left && list.bottom <= toggle.top && count.top === toggle.top, what);
     }
+  });
+
+  // Dragging spacing and size.
+  const HANDLE = (id) => `r.querySelector('.handle[data-id="${id}"]')`;
+  const handleAt = (id) => ui(`(() => { const b = ${HANDLE(id)}; if (!b) return null; const { left, top, width, height } = b.getBoundingClientRect(); return { x: left + width / 2, y: top + height / 2 }; })()`);
+  const ids = () => ui(`[...r.querySelectorAll('.handle')].map((b) => b.dataset.id)`);
+  // Moves name the held button too, or Chrome takes the handle's hold on the mouse away.
+  const mouseTo = (type, at, modifiers = 0) => cdp('Input.dispatchMouseEvent', { type, ...at, modifiers, button: 'left', ...(type === 'mouseMoved' ? {} : { clickCount: 1 }), buttons: type === 'mouseReleased' ? 0 : 1 });
+  const frame = () => evaluate('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
+  const drag = async (id, dx, dy, { modifiers = 0, drop = true } = {}) => {
+    await until(() => handleAt(id), `the handle ${id}`);
+    const from = await handleAt(id);
+    await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', ...from });
+    await mouseTo('mousePressed', from, modifiers);
+    for (const k of [0.5, 1]) {
+      await mouseTo('mouseMoved', { x: from.x + dx * k, y: from.y + dy * k }, modifiers);
+      await frame();
+    }
+    if (drop) await mouseTo('mouseReleased', { x: from.x + dx, y: from.y + dy }, modifiers);
+    await frame();
+  };
+  const pressIn = (text) => ui(`([...r.querySelectorAll('#fix button')].find((b) => b.textContent.startsWith(${JSON.stringify(text)})).click(), true)`);
+
+  await t.test('spacing: dragging a padding moves the sides that share its number, and Enter saves it', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    await pickStyles('.header');
+    assert.equal(await ui('r.activeElement.id'), 'note-text');
+    await drag('padding-left', 6, 0);
+    assert.equal(await computed('.header', 'padding'), '12px 30px');
+    assert.ok((await rows()).includes('padding: 12px 30px'));
+    assert.match(await fixText(), /1 change, not saved/);
+    assert.deepEqual(styleSaves(), []);
+    await enter();
+    await until(async () => /Saved in/.test(await fixText()), 'the save');
+    assert.deepEqual(styleSaves(), [[['.header|padding|12px 24px', '12px 30px']]]);
+    // The page's rules are new objects now, and the next drag goes on from the new value.
+    await until(() => evaluate(`[...document.querySelectorAll('style')].some((s) => s.textContent.includes('12px 30px'))`), 'the hot reload');
+    await drag('padding-left', 5, 0);
+    assert.equal(await computed('.header', 'padding'), '12px 35px');
+    await escape();
+    assert.equal(await computed('.header', 'padding'), '12px 30px');
+  });
+
+  await t.test('spacing: the outline and the handles follow what the app does to the element, and the box stays', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    await pickStyles('.header');
+    const outlined = () => ui(`(() => { const a = r.querySelector('#marks > *').getBoundingClientRect(), b = document.querySelector('.header').getBoundingClientRect(); return [a.x - b.x, a.y - b.y, a.width - b.width, a.height - b.height].map(Math.round).join(); })()`);
+    const boxAt = () => ui(`(() => { const { x, y } = r.getElementById('note').getBoundingClientRect(); return [x, y].join(); })()`);
+    const [box, handle] = [await boxAt(), await handleAt('padding-bottom')];
+    for (const style of ['margin-top: 30px', 'margin-top: 30px; height: 140px', '']) {
+      await evaluate(`document.querySelector('.header').style.cssText = '${style}'`);
+      await frame();
+      await frame();
+      assert.equal(await outlined(), '0,0,0,0', style);
+      assert.equal(await boxAt(), box);
+      if (style.includes('height')) assert.notEqual((await handleAt('padding-bottom')).y, handle.y);
+    }
+    assert.deepEqual(await handleAt('padding-bottom'), handle);
+  });
+
+  await t.test('spacing: the box stays where it is through a drag, a save and an undo', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    await pickStyles('.header');
+    const boxAt = () => ui(`(() => { const { x, y } = r.getElementById('note').getBoundingClientRect(); return [x, y].join(); })()`);
+    const box = await boxAt();
+    await drag('padding-bottom', 0, 14);
+    assert.equal(await boxAt(), box);
+    await enter();
+    await until(async () => /Saved in/.test(await fixText()), 'the save');
+    const [[[, value]]] = styleSaves();
+    await until(() => evaluate(`[...document.querySelectorAll('style')].some((s) => s.textContent.includes('padding: ${value}'))`), `the hot reload with ${value}`);
+    await frame();
+    assert.equal(await boxAt(), box);
+    await pressIn('Undo');
+    await until(async () => /Undone/.test(await fixText()), 'the undo');
+    await frame();
+    assert.equal(await boxAt(), box);
+  });
+
+  await t.test('spacing: without room around the element the box covers less than half of the screen', async (t) => {
+    t.after(forget);
+    styles();
+    t.after(() => width(1280));
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1000, height: 480, deviceScaleFactor: 1, mobile: false });
+    await open();
+    await evaluate(`document.querySelector('.header').style.height = '360px'`);
+    await pickStyles('.header');
+    await until(async () => (await rows()).length > 3, 'the rows');
+    const high = await ui(`r.getElementById('note').offsetHeight / innerHeight`);
+    assert.ok(high < 0.5, `${high}`);
+  });
+
+  await t.test('spacing: Alt, or a button after the drag, moves one side alone', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    await pickStyles('.header');
+    await drag('padding-left', 6, 0, { modifiers: 1 });
+    assert.equal(await computed('.header', 'padding'), '12px 24px 12px 30px');
+    assert.doesNotMatch(await fixText(), /Only left/);
+    await escape();
+    await drag('padding-left', 6, 0);
+    await pressIn('Only left');
+    assert.equal(await computed('.header', 'padding'), '12px 24px 12px 30px');
+    assert.ok((await rows()).includes('padding: 12px 24px 12px 30px'));
+  });
+
+  await t.test('spacing: a gap is dragged between two children, by tens with Shift, also when one is only words', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    await pickStyles('.header');
+    await drag('gap-column', 12, 0, { modifiers: 8 });
+    assert.equal(await computed('.header', 'gap'), '34px');
+    await escape();
+    await evaluate(`(() => { const e = document.querySelector('.header'); e.innerHTML = '<svg width="20" height="20"></svg> Words'; return true; })()`);
+    await evaluate('dispatchEvent(new Event("resize"))');
+    await drag('gap-column', 4, 0);
+    assert.equal(await computed('.header', 'gap'), '28px');
+  });
+
+  await t.test('spacing: a rule others share outlines them and saves for all', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    const n = await evaluate(`document.querySelectorAll('.card').length`);
+    await pickStyles('.card');
+    await drag('padding-top', 0, 4);
+    assert.equal(await evaluate(`[...document.querySelectorAll('.card')].every((e) => getComputedStyle(e).padding === '20px')`), true);
+    assert.equal(await ui(`r.querySelectorAll('#also div').length`), n - 1);
+    await press1(`Save for all ${n}`);
+    await until(async () => /Saved/.test(await fixText()), 'the save');
+    assert.deepEqual(styleSaves(), [[['.card|padding|16px', '20px']]]);
+  });
+
+  await t.test('spacing: Escape while dragging puts back that drag only, and a cancelled one leaves nothing running', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    await pickStyles('.header');
+    await drag('gap-column', 5, 0);
+    await drag('padding-left', 9, 0, { drop: false });
+    await until(async () => (await computed('.header', 'padding')) === '12px 33px', 'the drag');
+    await escape();
+    assert.equal(await computed('.header', 'padding'), '12px 24px');
+    assert.equal(await computed('.header', 'gap'), '29px');
+    assert.equal(await noteOpen(), true);
+    await mouseTo('mouseMoved', { x: 300, y: 200 });
+    await frame();
+    assert.equal(await computed('.header', 'padding'), '12px 24px');
+    await mouseTo('mouseReleased', { x: 300, y: 200 });
+    await drag('padding-left', 9, 0, { drop: false });
+    await until(async () => (await computed('.header', 'padding')) === '12px 33px', 'the drag');
+    await ui(`(${HANDLE('padding-left')}.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true })), true)`);
+    await mouseTo('mouseMoved', { x: 300, y: 200 });
+    await frame();
+    assert.equal(await computed('.header', 'padding'), '12px 33px');
+    await mouseTo('mouseReleased', { x: 300, y: 200 });
+  });
+
+  await t.test('spacing: arrow keys on a handle change it, and Enter saves', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    await pickStyles('.header');
+    await until(() => handleAt('padding-right'), 'the handles');
+    await ui(`(${HANDLE('padding-right')}.focus(), true)`);
+    // Towards the middle is more.
+    await key('ArrowLeft', 'ArrowLeft', 37);
+    await key('ArrowLeft', 'ArrowLeft', 37, 8);
+    assert.equal(await computed('.header', 'padding'), '12px 35px');
+    assert.equal(await ui('r.activeElement.dataset.id'), 'padding-right');
+    await enter();
+    await until(async () => /Saved in/.test(await fixText()), 'the save');
+    assert.deepEqual(styleSaves(), [[['.header|padding|12px 24px', '12px 35px']]]);
+  });
+
+  await t.test('spacing: a drag never reaches the app, scrolls or moves the box', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    await evaluate(`(() => { window.seen = []; for (const type of ['click', 'pointerdown', 'mousedown', 'pointermove', 'mouseup']) document.addEventListener(type, () => seen.push(type)); return true; })()`);
+    await pickStyles('.card');
+    await until(() => handleAt('padding-left'), 'the handles');
+    await evaluate('(seen.length = 0, true)');
+    const state = () => evaluate(`(() => { const b = document.querySelector('[data-element-to-claude]').shadowRoot.getElementById('note').getBoundingClientRect(); return [scrollX, scrollY, b.left, b.top, String(getSelection()), location.href].join(); })()`);
+    const before = await state();
+    await drag('padding-left', 14, 0);
+    assert.equal(await state(), before);
+    assert.deepEqual(await evaluate(`seen.filter((s) => !s.startsWith('pointermove'))`), []);
+  });
+
+  await t.test('spacing: no handle lies on the words or off the screen, on a phone, a tablet and a desktop', async (t) => {
+    t.after(async () => (forget(), cdp('Emulation.clearDeviceMetricsOverride')));
+    styles();
+    for (const w of [390, 820, 1280]) {
+      await width(w);
+      await open();
+      for (const selector of ['.badge', '.header', '.card']) {
+        await pickStyles(selector);
+        await until(async () => (await ids()).length > 4, `the handles of ${selector} at ${w}`);
+        const wrong = await ui(`(() => {
+          const el = document.querySelector('${selector}');
+          const words = [];
+          for (const walk = document.createTreeWalker(el, 4); walk.nextNode();) { const g = document.createRange(); g.selectNodeContents(walk.currentNode); words.push(...g.getClientRects()); }
+          const note = r.getElementById('note').getBoundingClientRect();
+          const hit = (a, b, by) => a.left < b.right - by && a.right > b.left + by && a.top < b.bottom - by && a.bottom > b.top + by;
+          return [...r.querySelectorAll('.handle')].flatMap((b) => {
+            const bar = b.firstChild.getBoundingClientRect();
+            const why = b.dataset.kind !== 'gap' && words.some((x) => hit(bar, x, 3)) ? 'on words' : hit(bar, note, 0) ? 'under the box' : bar.left < 0 || bar.right > innerWidth || bar.top < 0 || bar.bottom > innerHeight ? 'off screen' : '';
+            return why ? [b.dataset.id + ' ' + why] : [];
+          });
+        })()`);
+        assert.deepEqual(wrong, [], `${selector} at ${w}`);
+        assert.ok((await ids()).includes('size-corner'), `the corner of ${selector} at ${w}`);
+        await escape();
+        await ui(`(r.getElementById('toggle').click(), true)`);
+      }
+    }
+  });
+
+  await t.test('spacing: after a change the handles step aside while the mouse is elsewhere', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    await pickStyles('.header');
+    const shown = () => ui(`getComputedStyle(${HANDLE('padding-left')}).opacity !== '0'`);
+    await until(() => handleAt('padding-left'), 'the handles');
+    await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 600 });
+    assert.equal(await shown(), true);
+    await drag('padding-left', 6, 0);
+    await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 600 });
+    await until(async () => !(await shown()), 'the handles to go');
+    await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', ...(await handleAt('padding-left')) });
+    await until(shown, 'the handles to come back');
+  });
+
+  await t.test('spacing: sides without a value become new lines, saved and undone together', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    await pickStyles('.header');
+    await until(() => handleAt('margin-bottom'), 'the handles');
+    assert.equal(await ui(`${HANDLE('margin-bottom')}.classList.contains('missing')`), true);
+    // It stands at the top of the screen, and still has the handle for the margin there.
+    await drag('margin-top', 0, 12);
+    await drag('margin-bottom', 0, 9);
+    assert.equal(await computed('.header', 'margin'), '12px 0px 9px');
+    assert.ok((await rows()).includes('margin-top: 12px') && (await rows()).includes('margin-bottom: 9px'));
+    assert.match(await fixText(), /2 changes, not saved/);
+    await enter();
+    await until(async () => /Saved/.test(await fixText()), 'the save');
+    assert.deepEqual(styleSaves(), [[['.header|+', 'margin-top: 12px'], ['.header|+', 'margin-bottom: 9px']]]);
+    await press1('Undo');
+    await until(async () => /Undone/.test(await fixText()), 'the undo');
+    await until(async () => (await computed('.header', 'margin')) === '0px', 'the old value');
+  });
+
+  await t.test('spacing: a margin the browser gives goes on from where it is', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    await pickStyles('.tiny');
+    const start = parseFloat(await computed('.tiny', 'margin-top'));
+    assert.ok(start > 0);
+    await drag('margin-top', 0, 4);
+    assert.ok((await rows()).includes(`margin-top: ${Math.round(start + 4)}px`));
+  });
+
+  await t.test('spacing: values that are not a plain length are shown and stay', async (t) => {
+    t.after(forget);
+    styles();
+    await width(1280);
+    t.after(() => cdp('Emulation.clearDeviceMetricsOverride'));
+    await open();
+    await pickStyles('main');
+    await until(() => handleAt('margin-left'), 'the handles');
+    assert.match(await ui(`${HANDLE('margin-left')}.getAttribute('aria-label')`), /auto/);
+    await drag('margin-left', 12, 0);
+    assert.doesNotMatch(await fixText(), /not saved/);
+    await escape();
+    await evaluate(`(document.querySelector('.card').style.padding = '8px', true)`);
+    await ui(`(r.getElementById('toggle').click(), true)`);
+    await pickStyles('.card');
+    await until(() => handleAt('padding-left'), 'the handles');
+    assert.match(await ui(`${HANDLE('padding-left')}.getAttribute('aria-label')`), /set in the code of this element/);
+    await drag('padding-left', 12, 0);
+    assert.doesNotMatch(await fixText(), /not saved/);
+  });
+
+  await t.test('spacing: says when a change has no effect, and still offers to save', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    await pickStyles('.header');
+    await evaluate(`(() => { const e = document.querySelector('.header'); e.style.maxHeight = e.style.minHeight = e.offsetHeight + 'px'; return true; })()`);
+    await drag('padding-bottom', 0, 3);
+    assert.match(await fixText(), /This has no effect here/);
+    assert.match(await fixText(), /Save/);
+  });
+
+  await t.test('spacing: the corner changes width and height, and the edge stays under the mouse', async (t) => {
+    t.after(forget);
+    styles();
+    await width(1280);
+    t.after(() => cdp('Emulation.clearDeviceMetricsOverride'));
+    await open();
+    // Centred with a max-width of 960px.
+    await pickStyles('main');
+    await until(() => handleAt('size-corner'), 'the corner');
+    await drag('size-corner', -30, 0);
+    assert.equal(await computed('main', 'max-width'), '900px');
+    await escape();
+    await escape();
+    await ui(`(r.getElementById('toggle').click(), true)`);
+    await pickStyles('.badge');
+    const was = await evaluate(`(() => { const r = document.querySelector('.badge').getBoundingClientRect(); return [r.width, r.height]; })()`);
+    await drag('size-corner', 20, 12);
+    const is = await evaluate(`(() => { const r = document.querySelector('.badge').getBoundingClientRect(); return [r.width, r.height]; })()`);
+    assert.ok(Math.abs(is[0] - was[0] - 20) <= 1 && Math.abs(is[1] - was[1] - 12) <= 1, `${was} to ${is}`);
+    assert.ok((await rows()).some((x) => x.startsWith('min-width: ')) && (await rows()).some((x) => x.startsWith('min-height: ')));
+    await drag('size-corner', -45, 0);
+    assert.ok((await rows()).some((x) => x.startsWith('max-width: ')) && !(await rows()).some((x) => x.startsWith('min-width: ')));
+  });
+
+  await t.test('spacing: Tailwind goes by its own steps, and a new class shows before it is saved', async (t) => {
+    t.after(forgetClasses);
+    tailwind();
+    await open();
+    await pickStyles('.utility');
+    await drag('padding-top', 0, 5);
+    assert.deepEqual(await each('padding-top'), thrice('12px'));
+    assert.ok((await rows()).includes('padding-block: py-3'));
+    await escape();
+    await drag('padding-top', 0, 5, { modifiers: 1 });
+    assert.deepEqual([await each('padding-top'), await each('padding-bottom')], [thrice('12px'), thrice('8px')]);
+    await escape();
+    await drag('margin-top', 0, 12);
+    assert.deepEqual(await each('margin-top'), thrice('12px'));
+    await enter();
+    await until(async () => /Saved/.test(await fixText()), 'the save');
+    assert.match(fs.readFileSync(UTILITY, 'utf8'), / mt-3"/);
+    await until(async () => (await evaluate(`document.querySelector('.utility')?.className`))?.includes('mt-3') && (await each('margin-top')).every((v) => v === '12px'), 'the hot reload');
+    await press1('Undo');
+    await until(async () => /Undone/.test(await fixText()), 'the undo');
+    await until(async () => (await each('margin-top')).every((v) => v === '0px'), 'the old value');
   });
 
   await t.test('the page throws no errors', () => {

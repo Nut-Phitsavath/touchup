@@ -1,8 +1,8 @@
-# Drag spacing (Touchup 1.3.0) Implementation Plan
+# Drag spacing and size (Touchup 1.3.0) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: superpowers:executing-plans, inline in one session. Steps use checkbox (`- [ ]`) syntax.
 
-**Goal:** Pull padding, margin and gap on the page itself, and save the change with the buttons the box already has.
+**Goal:** Pull padding, margin, gap and size on the page itself, and save the change with the buttons the box already has.
 
 **Architecture:** A new `handles.js` draws handles around the clicked element and turns pointer movement into a value. It never saves: it writes the value into the matching row of `panel.js`, which already previews, shares, saves and undoes. The rules for "which number sets this side" are plain functions in `steps.js`.
 
@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - New branch `drag-spacing`, from `main` once 1.2.0 is merged, otherwise from `edit-on-page`. No commits unless the user asks; no push ever. Each task ends with the tests green instead.
-- No new dependencies. `extension.js`, `server.js`, `edits.js` and `PROTOCOL` (4) don't change.
+- No new dependencies. `server.js` and `PROTOCOL` (4) don't change. `extension.js` and `edits.js` only change if Task 4's save test needs it.
 - Letting go of a handle never saves.
 - A drag never scrolls the page, moves the box, selects text, picks another element or follows a link.
 - Only the number that sets the side changes. Its unit and the other values stay as written.
@@ -41,6 +41,8 @@ The feel of handles on small buttons is the one thing the design could not settl
 - [ ] **Step 2:** Controls: which element is clicked; plain CSS or Tailwind steps; handles always shown or only near the pointer; desktop, tablet or phone frame; reduced motion.
 - [ ] **Step 3:** Do each drag at all three sizes. Fix anything covered, cut off or hard to grab.
 - [ ] **Step 4: Stop.** Send the link and ask the user what to change. Write their choices into the spec before Task 2.
+
+Result: https://claude.ai/artifact/Xo9xHvRDtqHjMK5Uwp7k2Q. Chosen: always show all handles; an "Only left" button in the box; size handles; no handle on the words; white with a coloured outline for a missing value; handles fade off the element after a change. The page's own functions (`partsOf`, `setSide`, `dragLength`, `sideClass`, `dragClass`, `handles`, `begin`, `apply`) are tried out there and are the model for Tasks 2 to 6.
 
 ### Task 2: Rules for sides and units
 
@@ -119,18 +121,20 @@ test('Tailwind classes: their sides, and steps through 0', () => {
 | Margin right, bottom | Right, down: the neighbour follows the pointer |
 | Gap | Right, down |
 
-**Rules:** a drag starts after 3px. Use pointer capture, `touch-action: none`, and at most one change per frame. Holding or letting go of Shift or Alt during a drag counts from the start value again. A gap handle stands between the first two children on each axis. `follow` runs with `panel.follow`. Show handles only with one element marked and no words being edited.
+**Rules:** a drag starts after 3px. Use pointer capture, `touch-action: none`, and at most one change per frame. Holding or letting go of Shift or Alt during a drag counts from the start value again. A gap handle stands between the first two children on each axis, and words count as a child (measure them with a Range). Handles on one line share the height of a low element. A handle under the box slides along its edge, or goes. `follow` runs with `panel.follow`. Show handles only with one element marked and no words being edited.
 
 - [ ] **Step 1: Write the failing browser tests** (with the `styles()` fixture and a new `drag(kind, side, dx, dy, { alt, shift, drop = true })` helper that sends real mouse events)
   - `spacing: dragging a padding moves the sides that share its number`: `.header`, left by 6. `padding` is `12px 30px`, nothing is saved, and the box says "1 change, not saved". Enter saves `[['.header|padding|12px 24px', '12px 30px']]`. Undo works.
-  - `spacing: Alt moves one side`: the value is `12px 24px 12px 30px`.
-  - `spacing: a gap is dragged between two children`: `.header`, 24px to 34px.
+  - `spacing: Alt moves one side`: the value is `12px 24px 12px 30px`. The same from a plain drag and then the "Only left" button, which only shows when sides moved together.
+  - `spacing: a gap is dragged between two children`: `.header`, 24px to 34px. Also on a button with an icon and plain words.
   - `spacing: after the hot reload the next drag goes on from the new value`: 24 → 30, save, by 2 → 32.
   - `spacing: a shared rule outlines the others and saves for all`: `.card` by 4 gives `20px` on every card, with the button "Save for all n".
   - `spacing: Escape during a drag puts the value back and leaves the box open`; the same drag ended by `pointercancel` keeps the value, and moving the mouse then changes nothing.
   - `spacing: arrow keys on a handle`: 1px, 10px with Shift, and the focus stays on the handle; Enter saves.
   - `spacing: a drag never reaches the app`: over a link there is no navigation and no click; `scrollY`, the box's position and the text selection are the same before and after.
   - `spacing: small sides have no handle, and none is off screen or on the box`: `.badge` (2px 8px) at 390, 820 and 1280 wide.
+  - `spacing: no handle lies on the words`: `.badge`, `.header` and a button without padding.
+  - `spacing: after a change the handles fade off the element and over the box, and come back`.
   - `spacing: after a click the cursor is still in the note`.
 - [ ] **Step 2:** Run them. Expected: FAIL, no `.handle` found.
 - [ ] **Step 3:** Write `handles.js` and wire it up. In `panel.key`, a handle gets the key first, so Escape during a drag doesn't discard the other tried values.
@@ -140,19 +144,19 @@ test('Tailwind classes: their sides, and steps through 0', () => {
 
 **Files:** Modify `panel.js`, `handles.js`. Test `e2e.test.js`.
 
-**Produces:** `spacing` returns `{ group, decl: null, start }` for a side nothing in the code sets. `start` is the computed value, so a `p` with its default margin goes on from 16px. The value goes into the group's "Add property" row as `margin-left: 12px`.
+**Produces:** `spacing` returns `{ group, decl: null, start }` for a side nothing in the code sets. `start` is the computed value, so a `p` with its default margin goes on from 16px. The value becomes a tried row of its own, `margin-left: 12px`. A group can hold several: `tries` is keyed by spot and property for new lines.
 
 Which group: the first CSS rule only this element uses, else the first shared one that has an "Add property" row. In a Tailwind element, the class string (Task 5).
 
 - [ ] **Step 1: Write the failing browser tests**
-  - `spacing: a side without a value fills the Add row`: `.card`, left margin by 12. The Add row reads `margin-left: 12px`, and saving sends `['.card|+', 'margin-left: 12px']`.
-  - `spacing: a second missing side waits`: with that row filled, the other faint handles are locked and say "Save the new line first".
+  - `spacing: a side without a value fills the Add row`: `.card`, left margin by 12. A new row reads `margin-left: 12px`, and saving sends `['.card|+', 'margin-left: 12px']`.
+  - `spacing: two missing sides are saved together`: `margin-left` and `margin-top`, in one save and one Undo. In `extension.test.js`: two `add` edits on one rule both land, in a rule over several lines, on one line, and in an empty rule.
   - `spacing: a default margin goes on from where it is`: a `p` with 16px dragged down by 4 gives `margin-top: 20px`.
   - `spacing: var, calc and auto are shown and not dragged`: `main` (`margin: 0 auto`) has a locked left handle labelled `auto`, and dragging it changes nothing.
   - `spacing: a value set in the JSX is locked and names it`: `style={{ padding: 8 }}`.
   - `spacing: says when nothing moved`: a margin that collapses into a larger one. The box says "This has no effect here" and still offers Save.
 - [ ] **Step 2:** Run them. Expected: FAIL.
-- [ ] **Step 3:** Build it. "Nothing moved" compares the boxes of the element, its children and its next sibling before the drag and after it, with transitions settled. The message stands beside the Save buttons in `drawEnd`; `tell` would replace them.
+- [ ] **Step 3:** Build it. "Nothing moved" compares the boxes of everything on the page before the drag and after it (up to 2,000 elements), with transitions settled. The message stands beside the Save buttons in `drawEnd`; `tell` would replace them.
 - [ ] **Step 4:** Run all parts. Expected: all pass.
 
 ### Task 5: Tailwind
@@ -166,17 +170,36 @@ One step is the distance the page moves for it: the computed value divided by th
 - [ ] **Step 1: Write the failing tests**
   - Unit: `spacingBody` for `pl-5`, `-mt-2`, `gap-x-3`, `px-4`, and null for `text-lg`.
   - `spacing: Tailwind goes by its own steps`: `.utility` has `px-4`. A drag of 5px gives `px-5` on all three, and nothing in between.
-  - `spacing: Alt adds a class for one side`: `pl-5` in the Add row, 20px on the left and 16px on the right, shown before saving.
+  - `spacing: Alt adds a class for one side`: `pl-5` in a new row, 20px on the left and 16px on the right, shown before saving.
   - `spacing: a missing side adds a class`: top margin by 12 gives `mt-3`. Save, hot reload, Undo.
 - [ ] **Step 2:** Run them. Expected: FAIL.
 - [ ] **Step 3:** Build it.
 - [ ] **Step 4:** Run all parts. Expected: all pass.
 
-### Task 6: Docs, 1.3.0, and a real check
+### Task 6: Size
+
+**Files:** Modify `steps.js`, `handles.js`, `panel.js`. Test `steps.test.js`, `e2e.test.js`.
+
+**Produces:** `sidePart` and `sideClass` also know `width` and `height`, with and without `min-` and `max-` (`max-w-105`, `min-h-13`, `w-[352px]`). Handles `data-kind="size"` with `data-side` `corner`, `width` and `height`. `newSize(side, to, own) -> prop`: `max-width` below the element's own width, `min-width` above it, `min-height` for the height.
+
+`100%` and `w-full` don't count as the value that sets the size. For `box-sizing: content-box`, take padding and border off the measured size before writing it.
+
+- [ ] **Step 1: Write the failing tests**
+  - Unit: `sidePart('max-width', '420px', 'width')`; `dragClass('max-w-105', -15)` is `max-w-90`; `sideClass('w-full')`; the three outcomes of `newSize`.
+  - `spacing: the corner changes width and height`: an element with a `max-width` and no height gets the new `max-width` and a `min-height` row, saved together.
+  - `spacing: a centred element keeps its edge under the pointer`: pulled 30px in, it is 60px narrower.
+  - `spacing: a full-width button keeps width: 100%`: a `max-width` is added.
+  - `spacing: a content-box element gets the size it shows`.
+  - `spacing: the corner is reachable at every size`: 390, 820 and 1280 wide, on an element taller than the box.
+- [ ] **Step 2:** Run them. Expected: FAIL.
+- [ ] **Step 3:** Build it.
+- [ ] **Step 4:** Run all parts. Expected: all pass.
+
+### Task 7: Docs, 1.3.0, and a real check
 
 **Files:** `README.md`, `CHANGELOG.md`, `package.json` (1.3.0).
 
 - [ ] **Step 1:** README: one paragraph and three key rows (drag, Shift, Alt). Say that sides sharing a number move together, and what can't be dragged.
 - [ ] **Step 2:** Run every unit and browser test.
 - [ ] **Step 3:** Package the vsix and check that it holds `handles.js`.
-- [ ] **Step 4:** In a separate real VS Code window on the café demo, with that vsix: drag, save, see the line change and undo, for a padding, a margin and a gap, in CSS and in Tailwind. Also once with unsaved typing in the CSS file, and send one dragged value to Claude. The page must not scroll and the box must not move during a drag.
+- [ ] **Step 4:** In a separate real VS Code window on the café demo, with that vsix: drag, save, see the line change and undo, for a padding, a margin, a gap and a corner, in CSS and in Tailwind. Also once with unsaved typing in the CSS file, and send one dragged value to Claude. The page must not scroll and the box must not move during a drag.

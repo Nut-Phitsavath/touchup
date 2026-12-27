@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { stepNumber, specificity, stepClass, retune } = require('./steps');
+const { stepNumber, specificity, stepClass, retune, sidePart, setSide, dragLength, sideClass, dragClass, newSize, spacingBody } = require('./steps');
 
 test('arrow keys change the number at the caret and leave the rest', () => {
   assert.deepEqual(stepNumber('0 0 16px', 5, 10), { value: '0 0 26px', start: 4, end: 6 });
@@ -46,4 +46,90 @@ test('the CSS of a class the page has not got yet is made from that of the class
   is('display: flex;', 'flex', 'grid', null);
   is('padding: 1rem;', 'p-4', 'hover:p-5', null);
   is('padding: 1rem;', 'p-4', 'm-5', null);
+});
+
+test('a side knows which number sets it, and which sides move along', () => {
+  const sides = (...args) => sidePart(...args)?.sides;
+  assert.deepEqual(sides('padding', '24px', 'left'), ['top', 'right', 'bottom', 'left']);
+  assert.deepEqual(sidePart('padding', '12px 24px', 'left'), { text: '24px', start: 5, end: 9, sides: ['right', 'left'] });
+  assert.deepEqual(sides('padding', '1px 2px 3px', 'left'), ['right', 'left']);
+  assert.deepEqual(sides('margin', '1px 2px 3px 4px', 'left'), ['left']);
+  assert.deepEqual(sides('padding-left', '24px', 'left'), ['left']);
+  assert.equal(sidePart('padding-left', '24px', 'top'), null);
+  assert.equal(sidePart('padding', 'calc(1px + 2px) 8px', 'left').text, '8px');
+  assert.equal(sidePart('margin', '0 auto', 'left').text, 'auto');
+  assert.deepEqual(sides('gap', '8px', 'row'), ['row', 'column']);
+  assert.deepEqual(sides('gap', '8px 4px', 'column'), ['column']);
+  assert.deepEqual(sides('row-gap', '8px', 'row'), ['row']);
+  assert.deepEqual(sides('max-width', '420px', 'width'), ['width']);
+  assert.equal(sidePart('max-width', '420px', 'height'), null);
+  assert.equal(sidePart('color', 'red', 'left'), null);
+  assert.equal(sidePart('padding', '1px 2px 3px 4px 5px', 'left'), null);
+});
+
+test('logical sides follow the direction of the text', () => {
+  assert.deepEqual(sidePart('margin-inline-start', '8px', 'left').sides, ['left']);
+  assert.equal(sidePart('margin-inline-start', '8px', 'left', true), null);
+  assert.deepEqual(sidePart('margin-inline-start', '8px', 'right', true).sides, ['right']);
+  assert.deepEqual(sidePart('padding-inline', '8px', 'left').sides, ['left', 'right']);
+  assert.equal(sidePart('padding-inline', '8px 4px', 'right', true).text, '8px');
+  assert.deepEqual(sidePart('padding-block', '8px 4px', 'bottom').sides, ['bottom']);
+});
+
+test('setting a side keeps the rest, and alone splits it off', () => {
+  assert.equal(setSide('padding', '12px 24px', 'left', '30px'), '12px 30px');
+  assert.equal(setSide('padding', '24px', 'left', '30px', true), '24px 24px 24px 30px');
+  assert.equal(setSide('padding', '12px 24px', 'left', '30px', true), '12px 24px 12px 30px');
+  assert.equal(setSide('padding', '1px 2px 3px 4px', 'top', '9px', true), '9px 2px 3px 4px');
+  assert.equal(setSide('gap', '8px', 'column', '14px', true), '8px 14px');
+  assert.equal(setSide('padding-inline', '8px', 'left', '14px', true, true), '8px 14px');
+  assert.equal(setSide('padding', '12px 24px !important', 'top', '14px'), '14px 24px !important');
+  assert.equal(setSide('padding', '24px !important', 'left', '30px', true), '24px 24px 24px 30px !important');
+});
+
+test('a drag keeps the unit', () => {
+  assert.equal(dragLength('24px', 6, 1, 0), '30px');
+  assert.equal(dragLength('1.5rem', 2, 16, 0), '1.625rem');
+  assert.equal(dragLength('50%', -12, 9.6, 0), '48.8%');
+  assert.equal(dragLength('0', 5, 1, 0), '5px');
+  assert.equal(dragLength('4px', -9, 1, 0), '0px');
+  assert.equal(dragLength('4px', -9, 1, -Infinity), '-5px');
+  for (const fixed of ['auto', 'var(--gap)', 'calc(1px + 2px)', 'clamp(1px, 2vw, 9px)', '1.5', '2vw']) assert.equal(dragLength(fixed, 5, 1, 0), null);
+});
+
+test('spacing and size classes: what they set, and steps through 0', () => {
+  assert.deepEqual(sideClass('md:px-4'), { kind: 'padding', sides: ['right', 'left'], text: '4', free: false });
+  assert.deepEqual(sideClass('-mt-2'), { kind: 'margin', sides: ['top'], text: '-2', free: false });
+  assert.deepEqual(sideClass('gap-x-3').sides, ['column']);
+  assert.deepEqual(sideClass('ps-3').sides, ['left']);
+  assert.deepEqual(sideClass('ps-3', true).sides, ['right']);
+  assert.deepEqual(sideClass('pl-[13px]'), { kind: 'padding', sides: ['left'], text: '13px', free: true });
+  assert.deepEqual(sideClass('max-w-105'), { kind: 'size', sides: ['width'], text: '105', free: false });
+  assert.equal(sideClass('mx-auto').text, 'auto');
+  assert.equal(sideClass('w-full').text, 'full');
+  for (const other of ['placeholder-red-500', 'text-lg', 'flex', 'min-content', 'whitespace-nowrap', 'p']) assert.equal(sideClass(other), null, other);
+  assert.equal(dragClass('px-4', 1), 'px-5');
+  assert.equal(dragClass('md:mt-1', -2), 'md:-mt-1');
+  assert.equal(dragClass('-mt-1', 2), 'mt-1');
+  assert.equal(dragClass('p-1', -4), 'p-0');
+  assert.equal(dragClass('gap-2.5', 1), 'gap-3.5');
+  assert.equal(dragClass('p-[13px]', 3), 'p-[16px]');
+  assert.equal(dragClass('max-w-105', -15), 'max-w-90');
+  for (const fixed of ['mx-auto', 'w-full', 'max-w-md', 'w-1/2', 'p-px', 'p-(--gap)', 'p-[var(--gap)]']) assert.equal(dragClass(fixed, 1), null, fixed);
+});
+
+test('a new size never cuts words off, and can still shrink on a phone', () => {
+  assert.equal(newSize('width', 300, 420), 'max-width');
+  assert.equal(newSize('width', 500, 420), 'min-width');
+  assert.equal(newSize('height', 40, 52), 'min-height');
+  assert.equal(newSize('height', 60, 52), 'min-height');
+});
+
+test('a class Tailwind has not made yet can be shown', () => {
+  assert.equal(spacingBody('pl-5'), 'padding-left: calc(var(--spacing, 0.25rem) * 5);');
+  assert.equal(spacingBody('-mt-2'), 'margin-top: calc(var(--spacing, 0.25rem) * -2);');
+  assert.equal(spacingBody('gap-x-3'), 'column-gap: calc(var(--spacing, 0.25rem) * 3);');
+  assert.equal(spacingBody('max-w-90'), 'max-width: calc(var(--spacing, 0.25rem) * 90);');
+  assert.equal(spacingBody('px-[1px]'), 'padding-right: 1px; padding-left: 1px;');
+  for (const other of ['text-lg', 'mx-auto', 'max-w-md']) assert.equal(spacingBody(other), null);
 });

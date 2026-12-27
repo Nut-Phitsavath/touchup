@@ -11,6 +11,7 @@ const PANEL_CSS = `
   #fix .end:empty { display: none; }
   #fix .end p { flex: 1; min-width: 120px; }
   #fix .end p.wide { flex-basis: 100%; }
+  #fix .end p.none { color: #fde293; }
   #fix .rule { display: flex; align-items: center; gap: 8px; min-height: 32px; margin-top: 6px; }
   #fix .rule .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #fix .rule .many { flex: none; color: #fde293; }
@@ -63,7 +64,8 @@ const PANEL_CSS = `
 
 // note: the box. post(route, body), snapshot(el, text), cascade(el), classes: the picker's own. send(text): to Claude, as if typed in the note.
 // moved(hold): the box changed size; hold keeps it where it is.
-function createPanel({ root, note, post, snapshot, cascade, classes, send, moved }) {
+// busy(): whether an element is being picked, when handles would be in the way.
+function createPanel({ root, note, post, snapshot, cascade, classes, send, moved, busy }) {
   const style = document.createElement('style');
   style.textContent = PANEL_CSS;
   const fix = document.createElement('div');
@@ -90,8 +92,11 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
   let editing = null;
   // The rules that style the element: what the extension found in the files, with `live`, the same rule in the page.
   let groups = [];
-  // Values typed and not saved: spot -> { group, prop, old, value }. Without a prop it is a whole new "property: value".
+  // Values typed and not saved: spot -> { spot, group, prop, old, value }. Without a prop it is a whole new "property: value".
+  // Those pulled out with a handle also have a `line`, and the key spot + line: a rule can get several.
   const tries = new Map();
+  // What the last drag left to say: { idle: it moved nothing, side, alone: does it again for that side only }.
+  let pulled = null;
   // The row being changed: { group, decl }.
   let row = null;
   // Only the newest look at an element may draw.
@@ -110,11 +115,13 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     b.addEventListener('click', onClick);
     return b;
   };
+  // Set while the same element is drawn again, after a save for one: its buttons must not move from under the mouse.
+  let still = false;
   const draw = (...parts) => {
     row = null;
     fix.replaceChildren(...parts.filter(Boolean));
     note.classList.toggle('editing', !!editing);
-    moved();
+    moved(still);
   };
 
   const trimmed = (n) => n.data.replace(/\s+/g, ' ').trim();
@@ -137,14 +144,16 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
   async function look() {
     const mine = ++turn;
     const text = node ? trimmed(node) : '';
+    // Read together: a hot reload during the wait below makes every rule a new object.
     const rules = cascade(el);
+    const css = classes.read(el);
     // Longer than what the extension searches for.
     const asked = snapshot(el, text.length > 120 ? '' : text);
     const answer = await post('inspect', { ...asked, cascade: rules.map(({ file, selector, nth, total }) => ({ file, selector, nth, total })) });
     if (mine !== turn) return undefined;
     unpaint();
     groups = (answer.groups || []).map((g) => ({ ...g, live: rules[g.rule] })).map((g) => ({ ...g, decls: inForce(g) })).filter((g) => g.decls.length);
-    const strings = (answer.classes || []).map(classGroup);
+    const strings = (answer.classes || []).map((group, nth) => classGroup(group, nth, css));
     // A class like "card" only gives a stylesheet its name, and the values to change are there.
     const useful = (g) => g.decls.some((d) => !d.plain);
     groups = [...strings.filter(useful), ...groups, ...strings.filter((g) => !useful(g))];
@@ -164,9 +173,9 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     const covered = new Set();
     return [...decls].reverse().filter((d) => {
       const all = longhands(d.prop);
-      const shows = all.some((p) => live.wins.has(p) && !covered.has(p));
+      d.sets = new Set(all.filter((p) => live.wins.has(p) && !covered.has(p)));
       all.forEach((p) => covered.add(p));
-      return shows;
+      return d.sets.size;
     }).reverse();
   }
 
@@ -195,8 +204,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
   // ---- Tailwind classes: rows of a group whose `classes` is true ----
 
   // Makes a group of one class string in the code. The rows are the classes with a size or a colour that decide something.
-  function classGroup({ owner, where, at, add, classes: names }, nth) {
-    const css = classes.read(el);
+  function classGroup({ owner, where, at, add, classes: names }, nth, css) {
     const colours = classes.colours(el);
     const decls = names.map(({ value, spot }) => {
       // One from the project's own stylesheet has its values there.
@@ -206,7 +214,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
       const colour = wins.find((p) => /color$|^(?:fill|stroke)$/.test(p));
       // Not border-style: var(--tw-border-style), which Tailwind puts before what border-2 is about.
       const prop = (/(?:^|[{;])\s*(?!--)([a-z-]+)\s*:(?!\s*var\(--tw-)/.exec(body) || /(?:^|[{;])\s*(?!--)([a-z-]+)\s*:/.exec(body))?.[1] || 'class';
-      return { spot, value, prop, body, layer: found?.layer, main: wins[0], colour, plain: !wins.length || !(colour || /\[/.test(value) || stepClass(value, 1) !== stepClass(value, -1)) };
+      return { spot, value, prop, body, sets: found?.wins || new Set(), layer: found?.layer, main: wins[0], colour, plain: !wins.length || !(colour || /\[/.test(value) || stepClass(value, 1) !== stepClass(value, -1)) };
     });
     return { classes: true, selector: `classes ${nth}`, where, at, add, decls, colours, live: { nth, same: classes.same(el, owner) } };
   }
@@ -218,7 +226,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
   // Whether the page can show the class now.
   function canShow({ decl, value }) {
     if (classes.has(el, value)) return true;
-    const body = decl?.body && retune(decl.body, decl.value, value);
+    const body = (decl?.body && retune(decl.body, decl.value, value)) || spacingBody(value, getComputedStyle(el).direction === 'rtl');
     if (!body) return false;
     const now = getComputedStyle(el);
     if ([...body.matchAll(/var\((--[\w-]+)\)/g)].some((m) => !now.getPropertyValue(m[1]).trim())) return false;
@@ -228,7 +236,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
       (home.head || home).append(made);
     }
     const rule = `.${CSS.escape(value)} { ${body} }`;
-    made.append(decl.layer.length && !decl.layer.some((l) => l.startsWith('anonymous')) ? `@layer ${decl.layer.join('.')} { ${rule} }\n` : `${rule}\n`);
+    made.append(decl?.layer?.length && !decl.layer.some((l) => l.startsWith('anonymous')) ? `@layer ${decl.layer.join('.')} { ${rule} }\n` : `${rule}\n`);
     return true;
   }
   // A transition on the element would show every step late, and its old value beside the class.
@@ -290,6 +298,151 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     }
   }
 
+  // ---- What the handles pull at ----
+
+  const rtl = () => getComputedStyle(el).direction === 'rtl';
+  // The names a rule can set a side by.
+  const LOGICAL = { left: ['inline-start', 'inline-end'], right: ['inline-end', 'inline-start'], top: ['block-start'], bottom: ['block-end'] };
+  const longhandsOf = (kind, side) => {
+    if (kind === 'size') return [`max-${side}`, `min-${side}`, side];
+    return [sideName(kind, side), ...(kind === 'gap' ? [] : [`${kind}-${LOGICAL[side][rtl() && LOGICAL[side][1] ? 1 : 0]}`])];
+  };
+
+  // What in the code sets a side: { group, decl, sides, text, value, name, step }, { missing } with the group a new line goes in,
+  // or { locked } with the reason why it can't be dragged.
+  function source(kind, side) {
+    const names = longhandsOf(kind, side);
+    const name = sideName(kind, side);
+    // Pulled out before and not saved yet.
+    const mine = [...tries.values()].find((t) => t.line && names.includes(t.line));
+    if (mine) return { group: mine.group, classes: mine.group.classes, line: mine.line, sides: [side], name: mine.group.classes ? mine.value : mine.line, value: mine.group.classes ? mine.value : split(mine.value).value, text: mine.value, step: mine.group.classes ? 4 : 1 };
+    if ([...el.style].some((p) => names.includes(p))) return { locked: 'set in the code of this element, so change it there', name, sides: [side], text: el.style.getPropertyValue(names.find((n) => el.style.getPropertyValue(n))) };
+    const found = [];
+    for (const group of groups) {
+      for (const decl of group.decls) {
+        if (!names.some((n) => decl.sets.has(n))) continue;
+        const value = tries.get(decl.spot)?.value ?? decl.value;
+        const part = group.classes ? sideClass(value, rtl()) : sidePart(decl.prop, value, side, rtl());
+        if (!part?.sides.includes(side) || (part.kind && part.kind !== kind)) continue;
+        // Full width stays: a max-width beside it can still shrink on a phone.
+        if (kind === 'size' && /^(?:100%|full)$/.test(part.text)) continue;
+        found.push({ group, decl, classes: group.classes, sides: part.sides, text: part.text, value, free: part.free, name: group.classes ? value : decl.prop });
+      }
+    }
+    // The narrower class wins in Tailwind, and of several sizes the one the element has.
+    const now = parseFloat(getComputedStyle(el).getPropertyValue(name)) || 0;
+    const holds = (s) => names.some((n) => s.decl.sets.has(n) && Math.abs(parseFloat(getComputedStyle(el).getPropertyValue(n)) - now) < 1);
+    const best = kind === 'size' ? found.find(holds) || found[0] : found.sort((a, b) => a.sides.length - b.sides.length)[0];
+    if (!best) {
+      const group = groups.find((g) => g.classes && g.add && g.decls.some((d) => !d.plain && d.sets.size)) || groups.find((g) => !g.classes && g.add && g.live.same.length === 1) || groups.find((g) => !g.classes && g.add) || groups.find((g) => g.add);
+      return group ? { missing: true, group, classes: group.classes, name, sides: [side], step: group.classes ? 4 : 1 } : { locked: 'no rule here to put it in', name, sides: [side], text: '' };
+    }
+    if (!best.decl.spot) return { ...best, locked: `change it in ${best.group.where}` };
+    if (best.classes ? dragClass(best.value, 0) === null : dragLength(best.text, 0, 1, -Infinity) === null) return { ...best, locked: `${best.text} can only be changed in the box` };
+    // How many pixels one step of the class is.
+    return { ...best, step: best.classes && !best.free ? (+best.text && now ? Math.abs(now / best.text) : 4) : 1 };
+  }
+
+  // Shows the values of a drag that began with the values `before`. px: how much larger the side gets.
+  function pull(before, moves) {
+    tries.clear();
+    for (const [key, t] of before) tries.set(key, t);
+    paint();
+    told = pulled = null;
+    let last = null;
+    for (const { kind, side, px, alone } of moves) if (px) last = pullOne(kind, side, px, alone) || last;
+    paint();
+    settle(el);
+    // Rows of a value that was typed or tried differently show it, and new lines get or lose theirs.
+    for (const group of groups) {
+      for (const decl of group.decls) {
+        const input = decl.spot && inputOf(decl);
+        const value = tries.get(decl.spot)?.value ?? decl.value;
+        if (!input || input.value === value) continue;
+        input.value = value;
+        input.measure();
+      }
+      drawLines(group);
+    }
+    row = last && { ...last, input: fix.querySelector(`[data-spot="${CSS.escape(last.key)}"]`) };
+    if (!row?.input) row = null;
+    drawEnd();
+    outline();
+  }
+  function pullOne(kind, side, px, alone) {
+    const s = source(kind, side);
+    if (s.locked) return null;
+    const { group, decl } = s;
+    const style = getComputedStyle(el);
+    const now = parseFloat(style.getPropertyValue(sideName(kind, side))) || 0;
+    const min = kind === 'margin' ? -Infinity : 0;
+    const lineFor = (line, value) => {
+      const key = `${group.add}|${line}`;
+      tries.set(key, { spot: group.add, group, line, value: group.classes ? value : `${line}: ${value}` });
+      return { group, key };
+    };
+    if (kind === 'size' && !decl) {
+      // The size it has by itself decides between a max and a min.
+      for (const line of longhandsOf(kind, side)) tries.delete(`${group.add}|${line}`);
+      paint();
+      settle(el);
+      const own = parseFloat(getComputedStyle(el).getPropertyValue(side)) || 0;
+      const to = Math.max(0, group.classes ? Math.round((now + px) / 4) * 4 : Math.round(now + px));
+      const line = newSize(side, to, own);
+      return Math.abs(to - own) < 1 ? null : lineFor(line, group.classes ? `${line.slice(0, 4)}${side[0]}-${to / 4}` : `${to}px`);
+    }
+    if (!decl || (alone && group.classes && s.sides.length > 1)) {
+      if (!group.add) return null;
+      const line = sideName(kind, side);
+      const to = Math.max(min, now + px);
+      if (!group.classes) {
+        if (Math.round(to) || now) return lineFor(line, `${Math.round(to)}px`);
+        tries.delete(`${group.add}|${line}`);
+        return null;
+      }
+      const n = Math.round(to / 4);
+      const root = kind === 'gap' ? `gap-${side === 'row' ? 'y' : 'x'}` : `${kind[0]}${side[0]}`;
+      if (n || now) return lineFor(line, `${n < 0 ? '-' : ''}${root}-${Math.abs(n)}`);
+      tries.delete(`${group.add}|${line}`);
+      return null;
+    }
+    // A max-width wider than the element only starts to count once it is narrower.
+    const slack = kind === 'size' ? now - (parseFloat(style.getPropertyValue(longhandsOf(kind, side).find((n) => decl.sets.has(n)))) || now) : 0;
+    let value;
+    if (group.classes) value = dragClass(s.value, Math.round((px + slack) / s.step));
+    else {
+      const unit = /rem$/i.test(s.text) ? parseFloat(getComputedStyle(document.documentElement).fontSize) : /em$/i.test(s.text) ? parseFloat(style.fontSize) : /%$/.test(s.text) ? el.parentElement.clientWidth / 100 : 1;
+      value = setSide(decl.prop, s.value, side, dragLength(s.text, px + slack, unit, min), alone, rtl());
+    }
+    if (value === decl.value) tries.delete(decl.spot);
+    else tries.set(decl.spot, { spot: decl.spot, group, decl, prop: decl.prop, old: decl.value, value });
+    return { group, decl, key: decl.spot };
+  }
+  const handles = createHandles({
+    root,
+    note,
+    source,
+    pull,
+    held: () => new Map(tries),
+    save: () => saveStyles(),
+    changed: () => tries.size > 0 || !!told,
+    ended: ({ before, moves, side }, idle, byKey) => {
+      if (!tries.size) return;
+      const [one] = moves;
+      const shared = moves.length === 1 && !one.alone && /padding|margin/.test(one.kind) && source(one.kind, side).sides.length > 1;
+      pulled = { idle, side, alone: shared && (() => {
+        pull(before, [{ ...one, alone: true }]);
+        drawEnd();
+      }) };
+      const kept = pulled;
+      drawEnd();
+      // Enter saves from the row. A finger would only get a keyboard over the page.
+      if (!byKey && row && !matchMedia('(pointer: coarse)').matches) row.input.focus({ preventScroll: true });
+      pulled = kept;
+    },
+  });
+  const drawHandles = () => (el && groups.length && !editing && !busy() ? handles.show(el) : handles.hide());
+
   const sharedTry = () => [...tries.values()].find((t) => t.group.live.same.length > 1)?.group;
   function outline() {
     const group = !editing && (sharedTry() || row?.group);
@@ -300,6 +453,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
       Object.assign(box.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
       return box;
     }));
+    if (!handles.dragging()) drawHandles();
   }
 
   const isHex = (v) => /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(v);
@@ -309,8 +463,8 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
   function setTry(group, decl, value) {
     const spot = spotOf(group, decl);
     if (decl ? value === decl.value : !value.trim()) tries.delete(spot);
-    else tries.set(spot, { group, decl, prop: decl?.prop, old: decl?.value, value: group.classes ? value.trim() : value });
-    told = null;
+    else tries.set(spot, { spot, group, decl, prop: decl?.prop, old: decl?.value, value: group.classes ? value.trim() : value });
+    told = pulled = null;
     paint();
     drawEnd();
     outline();
@@ -402,6 +556,44 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     return line;
   }
 
+  // The rows of the lines pulled out with a handle.
+  function drawLines(group) {
+    group.lines?.replaceChildren(...[...tries].filter(([, t]) => t.group === group && t.line).map(([key, t]) => {
+      const line = make('label', 'decl tried');
+      const input = make('input', 'value');
+      const text = (v) => (group.classes ? v : `${t.line}: ${v}`);
+      input.value = group.classes ? t.value : split(t.value).value;
+      input.dataset.spot = key;
+      input.autocomplete = 'off';
+      input.spellcheck = false;
+      const change = (value) => {
+        input.value = value;
+        // Emptied, it is no line any more. The row stays while it is typed in.
+        if (value.trim()) tries.set(key, { ...t, value: text(value.trim()) });
+        else tries.delete(key);
+        told = pulled = null;
+        paint();
+        drawEnd();
+        outline();
+      };
+      input.addEventListener('input', () => change(input.value));
+      input.addEventListener('focus', () => {
+        row = { group, input, line, change };
+        drawEnd();
+        outline();
+      });
+      input.measure = () => {};
+      input.stepBy = (by) => {
+        const next = group.classes ? { value: stepClass(input.value, by) } : stepNumber(input.value, input.selectionStart ?? 0, by);
+        if (next) change(next.value);
+      };
+      const values = make('span', 'value-row');
+      values.append(input);
+      line.append(make('span', '', t.line), values);
+      return line;
+    }));
+  }
+
   function groupParts(group) {
     const head = make('div', 'rule');
     const name = make('span', 'name', group.classes ? 'Classes' : group.selector);
@@ -428,6 +620,9 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
       }));
       parts.push(list);
     }
+    group.lines = make('div');
+    drawLines(group);
+    parts.push(group.lines);
     if (!group.add) {
       if (group.decls.some((d) => !d.spot)) parts.push(make('p', '', 'This selector is in the file more than once, so change it there.'));
       return parts;
@@ -485,10 +680,12 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
       const group = sharedTry();
       const n = group?.live.same.length;
       const later = groups.flatMap((g) => (g.classes && g.later) || []);
+      if (pulled?.idle) parts.push(make('p', 'wide none', 'This has no effect here.'));
       if (later.length) parts.push(make('p', 'wide', `${later.join(', ')} isn't in the page's CSS yet, so it shows after saving.`));
       parts.push(
         make('p', 'wide', group ? `Changes all ${n} on this page ${group.classes ? 'made by this line' : `that use ${group.selector}`}.` : `${tries.size === 1 ? '1 change' : `${tries.size} changes`}, not saved. Send passes ${tries.size === 1 ? 'it' : 'them'} to Claude.`),
         button('Discard', discard),
+        pulled?.alone && button(`Only ${pulled.side}`, pulled.alone),
         group && button('Only this one', onlyThis),
         button(`${group ? `Save for all ${n}` : 'Save'} ↵`, saveStyles, 'go'),
       );
@@ -505,7 +702,9 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
   function redraw(said, bad, ...buttons) {
     const at = row && { selector: row.group.selector, where: row.group.where, prop: row.decl?.prop };
     const scroll = fix.scrollTop;
+    still = true;
     drawRow();
+    still = false;
     told = said ? { text: said, bad, buttons } : null;
     drawEnd();
     fix.scrollTop = scroll;
@@ -517,6 +716,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
 
   function discard() {
     tries.clear();
+    pulled = null;
     paint();
     told = null;
     redraw();
@@ -545,7 +745,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
       tell(wrong, true);
       return;
     }
-    await write([...tries].map(([spot, t]) => ({ spot, value: t.value })));
+    await write([...tries.values()].map(({ spot, value }) => ({ spot, value })));
   }
 
   async function write(edits) {
@@ -572,6 +772,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
       return () => isCurrent(rule) && (rule.style.cssText = before);
     });
     tries.clear();
+    pulled = null;
     if (answer.unsaved) unpaint();
     else for (const g of groups) g.before = g.worn = undefined;
     const at = answer.saved.join(', ');
@@ -625,10 +826,10 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
         redraw(`${t.prop || 'That rule'} is not what it was in the file any more. These are the values of now.`, true);
         return;
       }
-      tries.set(spot, { ...t, group, decl });
+      tries.set(t.line ? `${spot}|${t.line}` : spot, { ...t, spot, group, decl });
     }
     paint();
-    await write([...tries].map(([spot, t]) => ({ spot, value: t.value })));
+    await write([...tries.values()].map(({ spot, value }) => ({ spot, value })));
   }
 
   // Moves the change to the strongest rule that styles nothing but this element. Without one, Claude has to make it.
@@ -649,7 +850,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
       send(`${typed ? `${typed}. ` : ''}Change this element only, not the others that share its style.`);
       return;
     }
-    const rest = [...tries].filter(([, t]) => t.group.live.same.length === 1).map(([spot, t]) => ({ spot, value: t.value }));
+    const rest = [...tries].filter(([, t]) => t.group.live.same.length === 1).map(([, { spot, value }]) => ({ spot, value }));
     const moving = mine.map(([, t]) => ({ spot: own.add, value: text(t) }));
     // On the page too: out of the shared rule, into this one.
     for (const [spot] of mine) tries.delete(spot);
@@ -669,6 +870,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     told = said ? { text: said, buttons: undo ? [button('Undo', undo)] : [] } : null;
     draw(line.childNodes.length && line, words?.state === 'data' && make('p', '', 'Worked out while the app runs, so there are no words in the code to change. A note still works.'), ...groups.flatMap(groupParts), make('div', 'end'));
     drawEnd();
+    drawHandles();
   }
 
   function failed(err) {
@@ -826,7 +1028,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
 
   const typedWords = () => editing.places.map((p, i) => ({ spot: p.spot, value: editing.values[i] })).filter((e, i) => e.value !== editing.places[i].value);
   // What was tried and not saved, to send along with a note.
-  const changes = () => (editing?.places.length ? typedWords() : [...tries].map(([spot, t]) => ({ spot, value: t.value })));
+  const changes = () => (editing?.places.length ? typedWords() : [...tries.values()].map(({ spot, value }) => ({ spot, value })));
 
   async function save() {
     if (!editing?.places.length || saving) return;
@@ -888,6 +1090,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     putBack();
     unpaint();
     tries.clear();
+    pulled = null;
     groups = [];
     made?.remove();
     made = null;
@@ -900,6 +1103,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
 
   // True when the key was meant for this part of the box.
   function key(e) {
+    if (handles.key(e)) return true;
     const at = e.composedPath()[0];
     if (!editing) {
       if (e.key === 'Escape' && tries.size) {

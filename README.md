@@ -22,10 +22,13 @@ Run your dev server (`npm run dev`), then click **Touchup** in the bottom bar. Y
 | **Edit**, or double-click words on the page | Change the words where they stand. Translated words show every language |
 | A CSS value | Type, or press ↑ ↓ to step by 1 (Shift 10, Alt 0.1). Colours your stylesheet uses are one click away |
 | A Tailwind class | ↑ ↓ goes one step on its scale: `px-4` to `px-5`, `text-lg` to `text-xl`, `bg-red-500` to `bg-red-600` |
+| The handles around the element | Drag to change its padding (green), margin (orange), gap (purple) or size (blue) |
 | **Enter** | Saves to the file. **Undo** in the box or Cmd/Ctrl+Z in the editor takes it back |
 | **Esc** | Puts the page back, then closes the box |
 
 When other elements share the style, they are outlined and you choose: **Save for all 5** or **Only this one**.
+
+**Drag the spacing and size.** A drag fills in a real value for you to save: `padding: 24px` becomes `28px`, and `px-4` becomes `px-5`. Sides that share a number in your code move together. Hold **Alt**, or press **Only left** afterwards, to change just one. **Shift** moves by 10. With **Tab** and the arrow keys you can do the same without a mouse. A hollow handle has no value yet, and dragging it adds one.
 
 **Send it to Claude.** Type what should change and press **Enter**. Claude's input gets the lines, your note, and any value you tried but didn't save, ready for you to send.
 
@@ -46,7 +49,7 @@ Text set by a parent component is found where it's written: the "New" on a card 
 
 - Saving changes your files. Only the value you changed is written, and nothing is when the file changed in the meantime. If the file has unsaved typing, the change is made in the editor and left for you to save.
 - `ui-notes.md` is only made when you keep a note. Add it to `.gitignore` if you don't want it in git.
-- Can't be changed in the box: words worked out while the app runs, such as names from a database; classes written outside the tag, such as shadcn's `buttonVariants`; Sass variables; and CSS in `@container` or `@scope`. A note still works for all of these.
+- Can't be changed in the box: words worked out while the app runs, such as names from a database; classes written outside the tag, such as shadcn's `buttonVariants`; Sass variables; and CSS in `@container` or `@scope`. A grey handle can't be dragged because its value is `auto`, `calc()` or a variable. A note still works for all of these.
 - Tailwind makes the CSS for a class once your code uses it. Most new sizes and colours are previewed anyway; for the others the box says that they show after saving.
 - Claude only gets @-mentions of lines in your own files, your note, and the values you tried.
 - Notes are pasted into the Claude tab, and copied text is put back afterwards. A copied file or image is lost, so paste it first. With Claude in the side bar, the note waits on the clipboard for you to paste.

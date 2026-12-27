@@ -135,4 +135,87 @@ function retune(css, from, to) {
   return null;
 }
 
-if (typeof module !== 'undefined') module.exports = { stepNumber, specificity, stepClass, retune };
+// ---- Dragging spacing and size: which part of the code sets a side ----
+
+const SIDES = ['top', 'right', 'bottom', 'left'];
+// Which of 1, 2, 3 or 4 values sets the top, right, bottom and left.
+const BY_COUNT = [[0, 0, 0, 0], [0, 1, 0, 1], [0, 1, 2, 1], [0, 1, 2, 3]];
+const NOT_IMPORTANT = /\s*!\s*important\s*$/i;
+
+// The values of a shorthand with the sides each one sets. No sides: the property isn't about spacing or size.
+function sideParts(prop, value, rtl) {
+  const words = [...value.replace(NOT_IMPORTANT, '').matchAll(/(?:[^\s()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))+/g)];
+  const inline = rtl ? ['right', 'left'] : ['left', 'right'];
+  const [, kind, part] = /^(padding|margin)(?:-([\w-]+))?$/.exec(prop) || [];
+  const pair = { inline, block: ['top', 'bottom'] }[part] || (prop === 'gap' ? ['row', 'column'] : null);
+  let sets;
+  if (kind && !part) sets = BY_COUNT[words.length - 1] && words.map((_, i) => SIDES.filter((_side, k) => BY_COUNT[words.length - 1][k] === i));
+  else if (pair) sets = words.length === 1 ? [pair] : words.length === 2 ? pair.map((s) => [s]) : null;
+  else {
+    const one = { 'inline-start': inline[0], 'inline-end': inline[1], 'block-start': 'top', 'block-end': 'bottom' }[part] || part || /^(row|column)-gap$/.exec(prop)?.[1] || /^(?:min-|max-)?(width|height)$/.exec(prop)?.[1];
+    sets = one && words.length === 1 ? [[one]] : null;
+  }
+  return sets ? words.map((m, i) => ({ text: m[0], start: m.index, end: m.index + m[0].length, sides: sets[i] })) : [];
+}
+
+// The part of `value` that sets `side`, with every side it sets, or null.
+const sidePart = (prop, value, side, rtl = false) => sideParts(prop, value, rtl).find((p) => p.sides.includes(side)) || null;
+
+// `value` with `side` set to `text`. The sides that share its number move along, unless it is to change alone.
+function setSide(prop, value, side, text, alone = false, rtl = false) {
+  const part = sidePart(prop, value, side, rtl);
+  if (!alone || part.sides.length === 1) return value.slice(0, part.start) + text + value.slice(part.end);
+  const order = prop === 'gap' ? ['row', 'column'] : prop.endsWith('-inline') ? (rtl ? ['right', 'left'] : ['left', 'right']) : prop.endsWith('-block') ? ['top', 'bottom'] : SIDES;
+  return order.map((s) => (s === side ? text : sidePart(prop, value, s, rtl).text)).join(' ') + (NOT_IMPORTANT.exec(value)?.[0] || '');
+}
+
+// The length moved by `px` pixels, in its own unit, where one unit is `unitPx` pixels. Null when it isn't a plain length.
+function dragLength(text, px, unitPx, min) {
+  const m = /^([-+]?\d*\.?\d+)(px|rem|em|%)?$/i.exec(text);
+  if (!m || (!m[2] && +m[1])) return null;
+  return `${+Math.max(min, +m[1] + px / unitPx).toFixed(m[2] === '%' ? 1 : 4)}${m[2] || 'px'}`;
+}
+
+// What a spacing or size class sets: { kind, sides, text, free }, or null. free: a value in brackets, as in p-[13px].
+function sideClass(name, rtl = false) {
+  const m = /^(-?)(?:(p|m)([trblsexy]?)|gap(?:-([xy]))?|(?:min-|max-)?([wh]))-(\[.+\]|\(.+\)|[\w./]+)$/.exec(classParts(name).base + classParts(name).opacity);
+  if (!m) return null;
+  const [, minus, box, at, axis, size, value] = m;
+  const inline = rtl ? ['right', 'left'] : ['left', 'right'];
+  const free = value.startsWith('[');
+  const sides = size ? [{ w: 'width', h: 'height' }[size]]
+    : box ? { t: ['top'], r: ['right'], b: ['bottom'], l: ['left'], s: [inline[0]], e: [inline[1]], x: ['right', 'left'], y: ['top', 'bottom'] }[at] || SIDES
+      : { x: ['column'], y: ['row'] }[axis] || ['row', 'column'];
+  return { kind: size ? 'size' : { p: 'padding', m: 'margin' }[box] || 'gap', sides, text: free ? value.slice(1, -1) : minus + value, free };
+}
+
+// The class `by` steps on (pixels for one in brackets), or null when it has no steps. A margin goes on below 0.
+function dragClass(name, by) {
+  const set = sideClass(name);
+  if (!set) return null;
+  const min = set.kind === 'margin' ? -Infinity : 0;
+  const { variants, base } = classParts(name);
+  if (set.free) {
+    const next = dragLength(set.text, by, 1, min);
+    return next && name.replace(`[${set.text}]`, `[${next}]`);
+  }
+  if (!/^-?\d*\.?\d+$/.test(set.text)) return null;
+  const next = Math.max(min, +set.text + by);
+  const root = base.replace(/^-/, '').slice(0, -set.text.replace('-', '').length);
+  return `${variants}${next < 0 ? '-' : ''}${root}${Math.abs(next)}`;
+}
+
+// The property for a size nothing sets yet. A max-width can still shrink on a phone, and a min-height never cuts words off.
+const newSize = (side, to, own) => (side === 'height' ? 'min-height' : to < own ? 'max-width' : 'min-width');
+
+// The CSS of a spacing or size class Tailwind hasn't put in the page yet, or null.
+function spacingBody(name, rtl = false) {
+  const set = sideClass(name, rtl);
+  if (!set) return null;
+  const value = set.free ? set.text.replaceAll('_', ' ') : /^-?\d*\.?\d+$/.test(set.text) ? `calc(var(--spacing, 0.25rem) * ${set.text})` : null;
+  if (!value) return null;
+  const size = /^(?:min-|max-)?/.exec(classParts(name).base)[0];
+  return set.sides.map((side) => `${set.kind === 'size' ? size + side : set.kind === 'gap' ? `${side}-gap` : `${set.kind}-${side}`}: ${value};`).join(' ');
+}
+
+if (typeof module !== 'undefined') module.exports = { stepNumber, specificity, stepClass, retune, sidePart, setSide, dragLength, sideClass, dragClass, newSize, spacingBody };

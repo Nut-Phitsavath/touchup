@@ -83,7 +83,7 @@
   const note = $('note');
   const noteText = $('note-text');
 
-  const panel = createPanel({ root, note, post, snapshot, moved: placeMarks, cascade, classes: { read: classRules, has: hasClass, same: fromSameCode, colours: classColours }, send: (text) => {
+  const panel = createPanel({ root, note, post, snapshot, moved: placeMarks, busy: () => picking, cascade, classes: { read: classRules, has: hasClass, same: fromSameCode, colours: classColours }, send: (text) => {
     noteText.value = text;
     sendMarked();
   } });
@@ -469,12 +469,15 @@
     }
     note.style.maxHeight = '';
     const w = note.offsetWidth;
-    const right = last.right + 12 + w <= innerWidth - 8 ? last.right + 12 : null;
-    const beside = picking ? null : right ?? (last.left - 12 - w >= 8 ? last.left - 12 - w : null);
+    const right = last.right + 28 + w <= innerWidth - 8 ? last.right + 28 : null;
+    const beside = picking ? null : right ?? (last.left - 28 - w >= 8 ? last.left - 28 - w : null);
     // The one element being changed stays in sight: a box too tall for the space above and below it scrolls inside.
     const above = Math.floor(last.top) - 34;
     const below = innerHeight - 68 - Math.ceil(last.bottom);
-    if (beside === null && marked.length === 1 && note.offsetHeight > Math.max(above, below) && Math.max(above, below) >= 220) note.style.maxHeight = `${Math.max(above, below)}px`;
+    const room = Math.max(above, below);
+    // On a screen too short for both it covers less than half, so there is something left to pull at.
+    const tight = beside === null && marked.length === 1 && note.offsetHeight > room;
+    if (tight) note.style.maxHeight = `${room >= 220 ? room : Math.max(220, innerHeight * 0.45)}px`;
     const h = note.offsetHeight;
     const lowest = innerHeight - h - 60;
     let top = beside !== null ? last.top : last.bottom + 8 <= lowest ? last.bottom + 8 : last.top - h - 26;
@@ -482,9 +485,19 @@
     top = Math.max(8, Math.min(top, lowest));
     note.style.top = `${top}px`;
     // How far down it may grow while it holds its place.
-    floor = beside === null && marked.length === 1 && top + h <= last.top ? last.top - 26 : innerHeight - 60;
+    floor = tight && room < 220 ? top + h : beside === null && marked.length === 1 && top + h <= last.top ? last.top - 26 : innerHeight - 60;
     note.style.left = `${beside ?? Math.max(8, Math.min(last.left, innerWidth - w - 8))}px`;
     panel.follow();
+  }
+
+  // Hot reload, a loading image or an animation moves an element without any event. Only runs while something is marked.
+  let seen = '';
+  let watching = 0;
+  function watch() {
+    const now = marked.map(({ el }) => { const { x, y, width, height } = el.getBoundingClientRect(); return [x, y, width, height]; }).join();
+    if (now !== seen) placeMarks(true);
+    seen = now;
+    watching = marked.length && requestAnimationFrame(watch);
   }
 
   function showMarks() {
@@ -516,6 +529,7 @@
       return;
     }
     placeMarks();
+    if (!watching) watch();
     noteText.focus({ preventScroll: true });
   }
   function unmark(m) {
@@ -760,6 +774,7 @@
       box.style.display = label.style.display = 'none';
     }
     drawPins();
+    panel.follow();
     if (on) readNotes();
   }
 

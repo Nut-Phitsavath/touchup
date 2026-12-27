@@ -393,6 +393,14 @@ test('a property is added to the rule, together with a changed value', async () 
   assert.equal(disk(sheet), SHEET);
 });
 
+test('two properties are added to one rule in one save, and undone together', async () => {
+  const [pay, row] = await groupsOf(['.pay', 0, 2], ['.row button']);
+  const { undo } = await saveAll([pay.add, 'margin-left: 4px'], [pay.add, 'margin-top: 8px'], [row.add, 'gap: 4px'], [row.add, 'min-height: 9px']);
+  assert.equal(disk(sheet), SHEET.replace('$brand;\n', '$brand;\n  margin-left: 4px;\n  margin-top: 8px;\n').replace('color: var(--ink) }', 'color: var(--ink); gap: 4px; min-height: 9px; }'));
+  await run('undo', { undo });
+  assert.equal(disk(sheet), SHEET);
+});
+
 test('a rule that is nowhere in the project is left out, and a rule opens in the editor', async () => {
   assert.deepEqual(await groupsOf(['.px-4']), []);
   const [, row] = await groupsOf(['.pay', 0, 2], ['.row button']);
