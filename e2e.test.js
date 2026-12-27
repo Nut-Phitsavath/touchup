@@ -69,7 +69,7 @@ async function harness(t, devPort) {
     log() {},
     run: async (kind, pick) => {
       if (kind === 'peek') return { translation: `key of ${pick.text}` };
-      if (['inspect', 'save', 'undo'].includes(kind)) {
+      if (['inspect', 'save', 'undo', 'goto'].includes(kind)) {
         asked.push([kind, pick]);
         return answers[kind] ? answers[kind](pick) : { words: { state: 'none', places: [] } };
       }
@@ -778,6 +778,311 @@ test('picking in a real browser', { skip, timeout: 120000 }, async (t) => {
       }
     }
     for (const kind of Object.keys(answers)) delete answers[kind];
+  });
+
+  // Changing styles on the page. This stands in for the extension: one rule per line, and saving really writes the file.
+  const SHEET = path.join(PLAYGROUND, 'src/index.css');
+  const ORIGINAL = fs.readFileSync(SHEET, 'utf8');
+  const styles = (extra = '') => {
+    const read = () => new Map([...`${fs.readFileSync(SHEET, 'utf8')}\n${extra}`.matchAll(/^ *([^{}@\n]+?) \{ (.*?) \}/gm)].map((m) => [m[1], m[2]]));
+    const undo = [];
+    // As in the extension, the page only gets a number for each place.
+    const spots = [];
+    const spot = (at) => `s${spots.push(at) - 1}`;
+    Object.assign(answers, {
+      at: (id) => spots[id.slice(1)],
+      inspect: ({ cascade }) => ({
+        words: { state: 'none', places: [] },
+        groups: cascade.flatMap(({ selector }, rule) => {
+          const body = read().get(selector);
+          if (!body) return [];
+          const decls = body.split(';').filter((d) => d.trim()).map((d) => d.trim().split(/:\s*/)).map(([prop, value]) => ({ prop, value, spot: spot(`${selector}|${prop}|${value}`) }));
+          return [{ rule, selector, where: 'src/index.css:9', at: spot(selector), add: spot(`${selector}|+`), decls, colours: ['#ff6363', '#e8eef7', '#555555'] }];
+        }),
+      }),
+      save: ({ edits }) => {
+        let css = fs.readFileSync(SHEET, 'utf8');
+        undo.push(css);
+        for (const { spot: id, value } of edits) {
+          const [selector, prop, old] = spots[id.slice(1)].split('|');
+          const [from, to] = prop === '+' ? [`\n${selector} {`, `\n${selector} { ${value};`] : [`${prop}: ${old}`, `${prop}: ${value}`];
+          const start = css.indexOf(`\n${selector} {`);
+          css = css.slice(0, start) + css.slice(start).replace(from, () => to);
+        }
+        fs.writeFileSync(SHEET, css);
+        return { saved: ['src/index.css:9'], unsaved: false, undo: String(undo.length - 1) };
+      },
+      undo: (body) => (fs.writeFileSync(SHEET, undo[body.undo]), { undone: true }),
+      goto: () => ({}),
+    });
+  };
+  const forget = () => {
+    if (fs.readFileSync(SHEET, 'utf8') !== ORIGINAL) fs.writeFileSync(SHEET, ORIGINAL);
+    for (const kind of Object.keys(answers)) delete answers[kind];
+  };
+  const styleSaves = () => saves().map((edits) => edits.map(({ spot, value }) => [answers.at(spot), value]));
+  const computed = (selector, prop) => evaluate(`getComputedStyle(document.querySelector(${JSON.stringify(selector)})).getPropertyValue('${prop}')`);
+  const rows = () => ui(`[...r.querySelectorAll('#fix .rule, #fix .decl')].map((e) => e.className === 'rule' ? e.querySelector('.name').textContent : [e.firstChild.textContent, (e.querySelector('.value') || e.querySelector('.fixed')).value ?? e.querySelector('.fixed').textContent].join(': '))`);
+  const into = (label) => ui(`(() => { const i = [...r.querySelectorAll('#fix .decl')].find((e) => e.firstChild.textContent === '${label}').querySelector('.value'); i.focus(); i.select(); return true; })()`);
+  const pickStyles = async (selector) => {
+    // Near its left edge, where no child covers it.
+    await clickAt(await evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return { x: r.left + 4, y: r.top + r.height / 2 }; })()`));
+    await until(async () => (await rows())?.length, 'the style rows');
+  };
+  const up = (modifiers) => key('ArrowUp', 'ArrowUp', 38, modifiers);
+  const enter = () => key('Enter', 'Enter', 13);
+  const escape = () => key('Escape', 'Escape', 27);
+
+  await t.test('styles: a click lists the values the element really has, strongest rule first', async (t) => {
+    t.after(forget);
+    const extra = `@layer low, high;
+@layer high {
+  .badge { opacity: 0.9; letter-spacing: 1px; }
+}
+@layer low {
+  .badge.badge { opacity: 0.5; word-spacing: 2px !important; }
+}
+span.badge { font-size: 13px; color: #000; padding-left: 9px; word-spacing: 1px !important; }
+.grid .badge { border-radius: 4px !important; }`;
+    styles();
+    await open();
+    await evaluate(`(() => { const s = document.createElement('style'); s.dataset.viteDevId = '/x/extra.css'; s.textContent = ${JSON.stringify(extra)}; document.head.append(s); document.querySelector('.badge').outerHTML; return true; })()`);
+    answers.inspect = ({ cascade }) => ({ words: null, groups: cascade.map(({ file, selector }, rule) => {
+      const css = file.endsWith('extra.css') ? extra : ORIGINAL;
+      const nth = cascade.slice(0, rule).filter((c) => c.file === file && c.selector === selector).length;
+      const body = [...css.matchAll(/^ *([^{}@\n]+?) \{ (.*?) \}/gm)].filter((m) => m[1] === selector)[nth]?.[2] || '';
+      return { rule, selector, where: 'a.css:1', at: 'x', decls: body.split(';').filter((d) => d.trim()).map((d) => d.trim().split(/:\s*/)).map(([prop, value]) => ({ prop, value })), colours: [] };
+    }) });
+    await pickStyles('.badge');
+    const list = await rows();
+    assert.equal(await focused(), 'note-text');
+    const has = (row) => assert.ok(list.includes(row), `${row} in ${list.join(' | ')}`);
+    const not = (row) => assert.ok(!list.includes(row), `${row} not in ${list.join(' | ')}`);
+    has('opacity: 0.9');
+    not('opacity: 0.5');
+    has('word-spacing: 2px !important');
+    not('word-spacing: 1px !important');
+    has('border-radius: 4px !important');
+    not('border-radius: 99px');
+    has('padding-left: 9px');
+    has('padding: 2px 8px');
+    not('font-size: 12px');
+    not('color: #fff');
+    not('font: 15px/1.5 system-ui, sans-serif');
+    assert.ok(list.indexOf('span.badge') < list.lastIndexOf('.badge'), list.join(' | '));
+  });
+
+  await t.test('styles: arrow keys try a value on the page, and Escape puts it back before it closes the box', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    await pickStyles('.card .thumb');
+    await into('height');
+    await up();
+    assert.equal(await computed('.thumb', 'height'), '101px');
+    await up(8);
+    assert.equal(await computed('.thumb', 'height'), '111px');
+    await key('ArrowDown', 'ArrowDown', 40, 1);
+    assert.equal(await ui('r.activeElement.value'), '110.9px');
+    assert.match(await fixText(), /not saved|Changes all/);
+    await escape();
+    assert.equal(await computed('.thumb', 'height'), '100px');
+    assert.ok((await rows()).includes('height: 100px'));
+    assert.equal(await noteOpen(), true);
+    assert.deepEqual(styleSaves(), []);
+    await escape();
+    assert.equal(await noteOpen(), false);
+  });
+
+  await t.test('styles: Enter saves, the value stays after the hot reload, and Undo puts it back', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    await pickStyles('.header');
+    await into('gap');
+    await type('30px');
+    assert.equal(await computed('.header', 'gap'), '30px');
+    assert.match(await fixText(), /1 change, not saved/);
+    await enter();
+    await until(async () => /Saved in src\/index.css:9/.test(await fixText()), 'the save');
+    assert.deepEqual(styleSaves(), [[['.header|gap|24px', '30px']]]);
+    assert.ok((await rows()).includes('gap: 30px'));
+    assert.equal(await ui('r.activeElement.value'), '30px');
+    await until(() => evaluate(`[...document.querySelectorAll('style')].some((s) => s.textContent.includes('gap: 30px'))`), 'the hot reload');
+    assert.equal(await computed('.header', 'gap'), '30px');
+    // The page's rules are new objects now, and typing still reaches them.
+    await up();
+    assert.equal(await computed('.header', 'gap'), '31px');
+    assert.match(await fixText(), /1 change, not saved/);
+    await escape();
+    assert.equal(await computed('.header', 'gap'), '30px');
+    await up();
+    await enter();
+    await until(async () => /Saved/.test(await fixText()), 'the second save');
+    await press1('Undo');
+    await until(async () => /Undone/.test(await fixText()), 'the undo');
+    assert.ok((await rows()).includes('gap: 30px'));
+    await until(async () => (await computed('.header', 'gap')) === '30px', 'the old value');
+  });
+
+  await t.test('styles: a rule others share says so, outlines them and saves for all', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    const n = await evaluate(`document.querySelectorAll('.card').length`);
+    await pickStyles('.card');
+    assert.match(await fixText(), new RegExp(`${n} on this page`));
+    assert.equal(await ui(`r.querySelectorAll('#also div').length`), 0);
+    await into('padding');
+    assert.equal(await ui(`r.querySelectorAll('#also div').length`), n - 1);
+    await up();
+    assert.match(await fixText(), new RegExp(`Changes all ${n} on this page that use \\.card\\.`));
+    await press1(`Save for all ${n}`);
+    await until(async () => /Saved/.test(await fixText()), 'the save');
+    assert.deepEqual(styleSaves(), [[['.card|padding|16px', '17px']]]);
+  });
+
+  await t.test('styles: Only this one goes to its own rule, or to Claude when it has none', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    // A rule of its own, after the shared ones.
+    fs.writeFileSync(SHEET, `${ORIGINAL}\n.grid > .card:first-child { outline-offset: 1px; }\n`);
+    await until(() => evaluate(`[...document.querySelectorAll('style')].some((s) => s.textContent.includes('outline-offset'))`), 'the new rule');
+    await pickStyles('.grid > .card:first-child');
+    await into('gap');
+    await up();
+    await press1('Only this one');
+    await until(async () => /Saved/.test(await fixText()), 'the save');
+    assert.deepEqual(styleSaves(), [[['.grid > .card:first-child|+', 'gap: 9px']]]);
+    await until(async () => (await computed('.grid > .card:first-child', 'gap')) === '9px', 'this one to change');
+    assert.equal(await computed('.grid > .card:nth-child(2)', 'gap'), '8px');
+
+    forget();
+    styles();
+    await open();
+    await pickStyles('.grid > .card:nth-child(2)');
+    await into('gap');
+    await up();
+    await press1('Only this one');
+    await nextPicks(1);
+    assert.match(sent[0].note, /^Change this element only, .*gap 8px → 9px \(now in \.card, src\/index\.css:9\)$/);
+    assert.equal(await computed('.grid > .card:first-child', 'gap'), '8px');
+    assert.deepEqual(styleSaves(), []);
+  });
+
+  await t.test('styles: colours of the project are one click away', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    await pickStyles('.card .price');
+    assert.equal(await ui(`r.querySelectorAll('#fix .colours').length`), 0);
+    await into('color');
+    await ui(`r.querySelector('#fix .colours button[title="#ff6363"]').click()`);
+    assert.equal(await computed('.price', 'color'), 'rgb(255, 99, 99)');
+    assert.equal(await ui('r.activeElement.value'), '#ff6363');
+    await enter();
+    await until(async () => /Saved/.test(await fixText()), 'the save');
+    assert.deepEqual(styleSaves()[0], [['.price|color|#555555', '#ff6363']]);
+  });
+
+  await t.test('styles: a property is added with one line, and a value the browser cannot read is not saved', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    await pickStyles('.header');
+    await ui(`(r.querySelector('#fix .add').focus(), true)`);
+    await type('letter-spacing: 3');
+    await enter();
+    await until(async () => /can't read/.test(await fixText()), 'the reason');
+    assert.deepEqual(styleSaves(), []);
+    await type('px');
+    assert.equal(await computed('.header', 'letter-spacing'), '3px');
+    await enter();
+    await until(async () => /Saved/.test(await fixText()), 'the save');
+    assert.deepEqual(styleSaves(), [[['.header|+', 'letter-spacing: 3px']]]);
+    assert.ok((await rows()).includes('letter-spacing: 3px'));
+  });
+
+  await t.test('styles: a file that changed keeps the typed value and offers to look again', async (t) => {
+    t.after(forget);
+    styles();
+    const { save } = answers;
+    answers.save = () => ({ changed: 'index.css' });
+    await open();
+    await pickStyles('.header');
+    await into('gap');
+    await type('28px');
+    await enter();
+    await until(async () => /nothing was written/.test(await fixText()), 'the message');
+    assert.equal(await computed('.header', 'gap'), '28px');
+    answers.save = save;
+    await press1('Look again');
+    await until(async () => /Saved/.test(await fixText()), 'the save');
+    assert.match(fs.readFileSync(SHEET, 'utf8'), /gap: 28px/);
+  });
+
+  await t.test('styles: closing the box puts back what was not saved, and the file link opens the rule', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    await pickStyles('.header');
+    await ui(`(r.querySelector('#fix .link').click(), true)`);
+    await until(() => asked.some(([kind]) => kind === 'goto'), 'the file to open');
+    assert.equal(answers.at(asked.at(-1)[1].spot), '.header');
+    await into('gap');
+    await type('50px');
+    assert.equal(await computed('.header', 'gap'), '50px');
+    await ui(`(r.getElementById('note-text').focus(), true)`);
+    await enter();
+    await nextPicks(1);
+    assert.equal(await computed('.header', 'gap'), '24px');
+  });
+
+  await t.test('styles: the box stays on screen and in place while typing, on a phone, a tablet and a desktop', async (t) => {
+    t.after(forget);
+    t.after(() => width(1280));
+    styles();
+    const box = () => ui(`(() => { const b = r.getElementById('note').getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, over: r.getElementById('fix').scrollWidth - r.getElementById('fix').clientWidth, end: r.querySelector('#fix .end').getBoundingClientRect().bottom, bar: r.getElementById('toggle').getBoundingClientRect().top }; })()`);
+    for (const w of [375, 768, 1280]) {
+      await width(w);
+      for (const selector of ['.card', '.header', '.badge']) {
+        await open();
+        await pickStyles(selector);
+        const before = await box();
+        await ui(`(() => { const i = [...r.querySelectorAll('#fix .rule ~ .decl .value')].findLast((e) => /background/.test(e.closest('.decl').firstChild.textContent)); i.focus(); i.select(); return true; })()`);
+        await type('#e8eef7');
+        const after = await box();
+        const what = `${w} ${selector} ${JSON.stringify([before, after])}`;
+        assert.ok(after.left >= 0 && after.right <= w && after.top >= 0 && after.bottom <= after.bar, what);
+        assert.ok(after.over <= 0, what);
+        assert.ok(after.end <= after.bottom, what);
+        const [field, head, foot] = await ui(`[r.activeElement.getBoundingClientRect().bottom, r.getElementById('fix').getBoundingClientRect().top - r.activeElement.getBoundingClientRect().top, r.querySelector('#fix .end').getBoundingClientRect().top]`);
+        assert.ok(field <= foot && head <= 0, `the field typed in is hidden: ${field} ${foot} ${head} ${what}`);
+        if (w > 480) assert.equal(after.top, before.top, what);
+        // What is being changed stays in sight, or there would be no preview.
+        if (selector !== '.card') {
+          const el = await evaluate(`(() => { const b = document.querySelector('${selector}').getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom }; })()`);
+          assert.ok(after.right <= el.left || after.left >= el.right || after.bottom <= el.top || after.top >= el.bottom, `${what} ${JSON.stringify(el)}`);
+        }
+      }
+    }
+  });
+
+  await t.test('styles: on a phone the element stays in sight wherever it stands, also at a part of a pixel', async (t) => {
+    t.after(forget);
+    t.after(() => width(1280));
+    styles();
+    await width(375);
+    for (const [shift, y] of [[0.2, 320], [0.5, 320], [0.8, 320], [0.2, 420], [0.5, 420], [0.8, 420], [0.2, 180], [0.8, 180]]) {
+      await open();
+      await evaluate(`document.querySelector('main').style.paddingTop = '${shift}px'`);
+      await evaluate(`(() => { const b = document.querySelector('.badge').getBoundingClientRect(); scrollBy(0, Math.round(b.top - ${y})); })()`);
+      await clickAt(await evaluate(`(() => { const b = document.querySelector('.badge').getBoundingClientRect(); return { x: b.left + 4, y: b.top + b.height / 2 }; })()`));
+      await until(async () => (await rows())?.length, 'the style rows');
+      const [box, el] = await ui(`[r.getElementById('note'), document.querySelector('.badge')].map((e) => { const b = e.getBoundingClientRect(); return { top: b.top, bottom: b.bottom }; })`);
+      assert.ok(box.bottom <= el.top || box.top >= el.bottom, `${shift} ${y} ${JSON.stringify([box, el])}`);
+    }
   });
 
   await t.test('the page throws no errors', () => {

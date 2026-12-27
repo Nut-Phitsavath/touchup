@@ -44,6 +44,11 @@ function parsePick(raw) {
       .filter((r) => r && typeof r.file === 'string' && typeof r.selector === 'string')
       .slice(0, 5)
       .map((r) => ({ file: oneLine(r.file, 500), selector: oneLine(r.selector, 300), shared: r.shared === true })),
+    // Every rule that styles the element, strongest first, for the box. nth of total: which of the rules with this selector it is.
+    cascade: (Array.isArray(raw.cascade) ? raw.cascade : [])
+      .filter((r) => r && typeof r.file === 'string' && typeof r.selector === 'string' && Number.isInteger(r.nth) && Number.isInteger(r.total))
+      .slice(0, 40)
+      .map((r) => ({ file: oneLine(r.file, 500), selector: oneLine(r.selector, 1000), nth: r.nth, total: r.total })),
   };
 }
 
@@ -81,14 +86,15 @@ const blank = (s) => s.replace(/[^\n]/g, ' ');
 // Same length, so offsets still fit the file. A // inside a string or url() is not a comment.
 const blankComments = (css) => css.replace(new RegExp(String.raw`${QUOTED}|/\*[\s\S]*?(?:\*/|$)|//[^\n]*`, 'g'), (m) => (m[0] === '/' ? blank(m) : m));
 
-// The line where a rule with exactly this selector starts in a stylesheet, or null. Nested rules (CSS, Sass, Less) count
+// The lines where a rule with exactly this selector starts in a stylesheet. Nested rules (CSS, Sass, Less) count
 // as the full selector the browser reports: ".title" inside ".card" is ".card .title".
-function findRuleLine(source, selector) {
+function findRuleLines(source, selector) {
   // In a .vue or .svelte file, everything outside <style> is blanked.
   const styles = /<style[\s>]/.test(source) ? source.replace(/(^|<\/style>)[\s\S]*?(<style[^>]*>|$)/g, blank) : source;
   const css = blankComments(styles);
   const wanted = selectorKey(selectorList(selector));
   const stack = [[]];
+  const found = [];
   let start = 0;
   for (const m of css.matchAll(new RegExp(String.raw`${QUOTED}|[#@]\{[^}]*\}|[;{}]`, 'g'))) {
     if (!/^[;{}]$/.test(m[0])) continue;
@@ -97,13 +103,14 @@ function findRuleLine(source, selector) {
       const parents = stack[stack.length - 1];
       // @media and the like don't change what the rules inside them are nested in.
       const rule = prelude.trim().startsWith('@') ? parents : nestSelectors(parents, selectorList(prelude));
-      if (rule !== parents && selectorKey(rule) === wanted) return css.slice(0, start + prelude.search(/\S/)).split('\n').length;
+      if (rule !== parents && selectorKey(rule) === wanted) found.push(css.slice(0, start + prelude.search(/\S/)).split('\n').length);
       stack.push(rule);
     } else if (m[0] === '}' && stack.length > 1) stack.pop();
     start = m.index + 1;
   }
-  return null;
+  return found;
 }
+const findRuleLine = (source, selector) => findRuleLines(source, selector)[0] || null;
 
 const cleanLogLine = (v) => oneLine(v, 200);
 
@@ -252,4 +259,4 @@ function findClasses(source, line, column, classes) {
   return found;
 }
 
-module.exports = { parsePicks, findClasses, isAllowedOrigin, isAllowedHost, parsePick, chooseTarget, cleanLogLine, findComponent, isProjectSource, parseSource, findRuleLine, findText, ruleDeclarations, parseSave, findTexts };
+module.exports = { parsePicks, findClasses, isAllowedOrigin, isAllowedHost, parsePick, chooseTarget, cleanLogLine, findComponent, isProjectSource, parseSource, findRuleLine, findText, ruleDeclarations, parseSave, findTexts, findRuleLines };

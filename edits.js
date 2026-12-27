@@ -20,7 +20,7 @@ function isWholeValue(value) {
   return !quote && !open.length && !/\\$/.test(value);
 }
 
-// The value as it must stand in the file. kind: 'css', 'class', 'number', 'jsx' (text between tags),
+// The value as it must stand in the file. kind: 'css', 'add' (a whole "property: value"), 'class', 'number', 'jsx' (text between tags),
 // or 'string' and 'attr' (label="…"), where quote is the character around it.
 function encode(kind, value, quote) {
   const v = value.trim();
@@ -29,6 +29,13 @@ function encode(kind, value, quote) {
   if (kind === 'css') {
     if (!isWholeValue(v)) throw new Error(`"${v}" is not one CSS value`);
     return v;
+  }
+  if (kind === 'add') {
+    const colon = v.indexOf(':');
+    const prop = v.slice(0, Math.max(0, colon)).trim();
+    if (!/^-{0,2}[a-z_][\w-]*$/i.test(prop) || !v.slice(colon + 1).trim()) throw new Error(`write it as "property: value", not "${v}"`);
+    // Names of variables are case-sensitive, properties aren't.
+    return `${prop.startsWith('--') ? prop : prop.toLowerCase()}: ${encode('css', v.slice(colon + 1))}`;
   }
   if (kind === 'class') {
     if (/[\s"'`{}<>\\]/.test(v)) throw new Error(`"${v}" is not one class`);

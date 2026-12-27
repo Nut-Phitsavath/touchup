@@ -64,7 +64,10 @@
   const note = $('note');
   const noteText = $('note-text');
 
-  const panel = createPanel({ root, note, post, snapshot, moved: () => placeMarks() });
+  const panel = createPanel({ root, note, post, snapshot, moved: placeMarks, cascade, send: (text) => {
+    noteText.value = text;
+    sendMarked();
+  } });
 
   const crosshair = new CSSStyleSheet();
   crosshair.replaceSync('* { cursor: crosshair !important; }');
@@ -187,49 +190,121 @@
     return react.components.length ? react : svelteInfo(el) || vueInfo(el) || react;
   }
 
-  // Stylesheet rules that match this element: ones naming its own class or id first, then the latest in the page first.
+  const splitList = (s) => s.split(/,(?![^(]*\))/).map((part) => part.trim());
+
+  // Every style rule of the page (or of a shadow root, which has its own), in page order, with the layers in theirs.
+  // active: not switched off by @media or @supports. sure: outside @container and @scope, which can't be checked from here.
   // Vite tags each dev stylesheet with its file; other sheets give their URL, which the extension maps through its source map.
-  function cssRules(el) {
-    const own = [...el.classList].map((c) => `.${CSS.escape(c)}`).concat(el.id ? [`#${CSS.escape(el.id)}`] : []);
-    const direct = (selector) => selector.split(',').some((s) => s.trim().split(/[\s>+~]+/).pop().split(/(?=[.#:[])/).some((t) => own.includes(t)));
+  function everyRule(root) {
     const found = [];
-    const split = (s) => s.split(/,(?![^(]*\))/).map((part) => part.trim());
+    const layers = [];
+    const inLayer = (outer, name) => {
+      const path = [...outer, ...name.split('.')];
+      path.forEach((_, i) => {
+        const key = path.slice(0, i + 1).join('.');
+        if (!layers.includes(key)) layers.push(key);
+      });
+      return path;
+    };
+    const on = (media) => !media?.mediaText || matchMedia(media.mediaText).matches;
     // parents: the selectors a nested rule sits in. Its full selector is what the source lookup can find.
-    const walk = (rules, file, parents) => {
+    const walk = (rules, at) => {
       for (const rule of rules) {
+        const kind = rule.constructor.name;
         if (rule.selectorText) {
-          const own = split(rule.selectorText);
-          const list = parents ? parents.flatMap((p) => own.map((s) => (s.includes('&') ? s.replaceAll('&', p) : `${p} ${s}`))) : own;
-          const selector = parents ? list.join(', ') : rule.selectorText;
-          let hit = false;
-          try {
-            hit = el.matches(selector);
-          } catch {
-            // Selectors like ::before can't be matched against an element.
-          }
-          if (hit) found.push({ file, selector, direct: direct(selector) });
-          if (rule.cssRules?.length) walk(rule.cssRules, file, list);
-        } else if (rule.cssRules && (!rule.media || matchMedia(rule.media.mediaText).matches)) {
-          walk(rule.cssRules, file, parents);
+          const own = splitList(rule.selectorText);
+          const list = at.parents ? at.parents.flatMap((p) => own.map((s) => (s.includes('&') ? s.replaceAll('&', p) : `${p} ${s}`))) : own;
+          found.push({ ...at, rule, list, selector: at.parents ? list.join(', ') : rule.selectorText, order: found.length });
+          if (rule.cssRules?.length) walk(rule.cssRules, { ...at, parents: list });
+        } else if (kind === 'CSSLayerStatementRule') rule.nameList.forEach((name) => inLayer(at.layer, name));
+        else if (kind === 'CSSImportRule') {
+          const layer = rule.layerName == null ? at.layer : inLayer(at.layer, rule.layerName || `anonymous${layers.length}`);
+          if (rule.styleSheet) sheet(rule.styleSheet, { ...at, layer, active: at.active && on(rule.media) });
+        } else if (rule.cssRules) {
+          walk(rule.cssRules, {
+            ...at,
+            layer: kind === 'CSSLayerBlockRule' ? inLayer(at.layer, rule.name || `anonymous${layers.length}`) : at.layer,
+            active: at.active && on(rule.media) && (kind !== 'CSSSupportsRule' || CSS.supports(rule.conditionText)),
+            sure: at.sure && !['CSSContainerRule', 'CSSScopeRule', 'CSSStartingStyleRule'].includes(kind),
+          });
         }
       }
     };
-    // A shadow root has its own stylesheets; the page's don't reach into it.
-    for (const sheet of el.getRootNode().styleSheets || []) {
-      const file = sheet.ownerNode?.dataset?.viteDevId || sheet.href || '';
-      if (!file) continue;
+    const sheet = (s, at) => {
+      const file = s.ownerNode?.dataset?.viteDevId || s.href || '';
       try {
-        walk(sheet.cssRules, file);
+        walk(s.cssRules, { ...at, file: file || at.file });
       } catch {
         // A stylesheet from another origin can't be read.
       }
+    };
+    for (const s of root.styleSheets || []) if (!s.disabled) sheet(s, { file: '', parents: null, layer: [], active: on(s.media), sure: true });
+    return { rules: found, layers };
+  }
+  const applies = (el, selector) => {
+    try {
+      return el.matches(selector);
+    } catch {
+      // Selectors like ::before can't be matched against an element.
+      return false;
     }
-    return found
+  };
+
+  // Stylesheet rules that match this element: ones naming its own class or id first, then the latest in the page first.
+  function cssRules(el) {
+    const own = [...el.classList].map((c) => `.${CSS.escape(c)}`).concat(el.id ? [`#${CSS.escape(el.id)}`] : []);
+    const direct = (selector) => selector.split(',').some((s) => s.trim().split(/[\s>+~]+/).pop().split(/(?=[.#:[])/).some((t) => own.includes(t)));
+    return everyRule(el.getRootNode())
+      .rules.filter((r) => r.file && r.active && applies(el, r.selector))
+      .map((r) => ({ file: r.file, selector: r.selector, direct: direct(r.selector) }))
       .reverse()
       .sort((a, b) => b.direct - a.direct)
       .slice(0, 5)
       // shared: the rule doesn't name this element's own class or id, so it styles other elements too (input, select, button).
       .map(({ file, selector, direct }) => ({ file, selector, shared: !direct }));
+  }
+
+  // The rules that set at least one value this element really has, strongest first: { file, selector, nth, total, rule, wins, same }.
+  // wins: the properties (longhands) this rule decides. nth of total: which one it is of the rules with this selector in its file.
+  // same: the elements on the page that the rule styles.
+  function cascade(el) {
+    const root = el.getRootNode();
+    const { rules, layers } = everyRule(root);
+    // Later layers win over earlier ones, and styles outside the layers of their level win over those inside.
+    const byLayer = (a, b) => {
+      for (let i = 0; i < Math.max(a.layer.length, b.layer.length); i++) {
+        if (a.layer[i] === b.layer[i]) continue;
+        if (a.layer[i] === undefined) return 1;
+        if (b.layer[i] === undefined) return -1;
+        return layers.indexOf(a.layer.slice(0, i + 1).join('.')) - layers.indexOf(b.layer.slice(0, i + 1).join('.'));
+      }
+      return 0;
+    };
+    const bySpecificity = (a, b) => a.weight[0] - b.weight[0] || a.weight[1] - b.weight[1] || a.weight[2] - b.weight[2];
+    const matching = rules.filter((r) => r.active && r.sure && applies(el, r.selector));
+    for (const r of matching) r.weight = r.list.filter((s) => applies(el, s)).map(specificity).sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]).at(-1) || [0, 0, 0];
+    matching.sort((a, b) => byLayer(a, b) || bySpecificity(a, b) || a.order - b.order);
+    const best = new Map();
+    for (const r of matching) {
+      r.wins = new Set();
+      for (const prop of r.rule.style) {
+        const important = r.rule.style.getPropertyPriority(prop) === 'important';
+        const held = best.get(prop);
+        // With !important the order of layers is turned around.
+        if (held?.important && (!important || byLayer(r, held.r) > 0)) continue;
+        best.set(prop, { r, important });
+      }
+    }
+    for (const prop of el.style || []) if (!best.get(prop)?.important || el.style.getPropertyPriority(prop)) best.delete(prop);
+    for (const [prop, { r }] of best) r.wins.add(prop);
+    return matching
+      .reverse()
+      .filter((r) => r.file && r.wins.size)
+      .slice(0, 40)
+      .map((r) => {
+        const twins = rules.filter((o) => o.file === r.file && o.selector === r.selector);
+        return { file: r.file, selector: r.selector, nth: twins.indexOf(r), total: twins.length, rule: r.rule, wins: r.wins, same: [...root.querySelectorAll(r.selector)] };
+      });
   }
 
   // The text of an element with nothing but icons beside it, short enough to be a literal in the source ("New", "Add to cart").
@@ -298,7 +373,9 @@
     return document.documentElement;
   }
 
-  function placeMarks() {
+  // hold: the box only changed size, so it stays where it is and scrolls inside, rather than moving under the mouse.
+  let floor = 0;
+  function placeMarks(hold = false) {
     let last = null;
     for (const { el, mark } of marked) {
       const r = el.getBoundingClientRect();
@@ -310,14 +387,27 @@
     // Below the last element, or above it, but always clear of the picker button. On a phone it would cover what you want
     // to mark next, so there it stays at the bottom, unless that hides the one element being changed.
     // Once picking has stopped it goes beside the element; before that it would cover the neighbours still to be marked.
-    const h = note.offsetHeight;
+    if (hold && note.style.top) {
+      note.style.maxHeight = `${floor - note.offsetTop}px`;
+      panel.follow();
+      return;
+    }
+    note.style.maxHeight = '';
     const w = note.offsetWidth;
-    const lowest = innerHeight - h - 60;
     const right = last.right + 12 + w <= innerWidth - 8 ? last.right + 12 : null;
     const beside = picking ? null : right ?? (last.left - 12 - w >= 8 ? last.left - 12 - w : null);
+    // The one element being changed stays in sight: a box too tall for the space above and below it scrolls inside.
+    const above = Math.floor(last.top) - 34;
+    const below = innerHeight - 68 - Math.ceil(last.bottom);
+    if (beside === null && marked.length === 1 && note.offsetHeight > Math.max(above, below) && Math.max(above, below) >= 220) note.style.maxHeight = `${Math.max(above, below)}px`;
+    const h = note.offsetHeight;
+    const lowest = innerHeight - h - 60;
     let top = beside !== null ? last.top : last.bottom + 8 <= lowest ? last.bottom + 8 : last.top - h - 26;
     if (innerWidth < 480) top = marked.length === 1 && last.bottom > lowest && last.top - 26 >= h + 8 ? 8 : lowest;
-    note.style.top = `${Math.max(8, Math.min(top, lowest))}px`;
+    top = Math.max(8, Math.min(top, lowest));
+    note.style.top = `${top}px`;
+    // How far down it may grow while it holds its place.
+    floor = beside === null && marked.length === 1 && top + h <= last.top ? last.top - 26 : innerHeight - 60;
     note.style.left = `${beside ?? Math.max(8, Math.min(last.left, innerWidth - w - 8))}px`;
     panel.follow();
   }

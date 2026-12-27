@@ -5,7 +5,7 @@ const { createHandler } = require('./server');
 
 const ONE = { url: 'http://localhost:3000/', selector: 'button', tag: 'button' };
 // A click sends a list with a note; Alt+click and hovering send one element.
-const BODIES = { '/pick': { note: 'bigger', picks: [ONE] }, '/save': { edits: [{ spot: 's1', value: 'x' }] }, '/undo': { undo: 'u1' } };
+const BODIES = { '/pick': { note: 'bigger', picks: [ONE] }, '/save': { edits: [{ spot: 's1', value: 'x' }] }, '/undo': { undo: 'u1' }, '/goto': { spot: 's1' } };
 const bodyFor = (path) => JSON.stringify(BODIES[path] || ONE);
 
 async function setup(t, run = async () => {}) {
@@ -91,7 +91,7 @@ test('a window still running an older version of the extension is never the targ
 
 test('saving and undoing from another website never reach the editor', async (t) => {
   const { runs, post } = await setup(t);
-  for (const path of ['/inspect', '/save', '/undo']) assert.equal((await post(path, { Origin: 'https://evil.example' })).status, 403);
+  for (const path of ['/inspect', '/save', '/undo', '/goto']) assert.equal((await post(path, { Origin: 'https://evil.example' })).status, 403);
   assert.equal(runs.length, 0);
 });
 

@@ -2,11 +2,11 @@ const vscode = require('vscode');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { findComponent, isProjectSource, parseSource, findRuleLine, findText, findTexts, findClasses, ruleDeclarations } = require('./core');
+const { findComponent, isProjectSource, parseSource, findRuleLine, findRuleLines, findText, findTexts, findClasses, ruleDeclarations } = require('./core');
 const { startProxy, findOpenPorts, isHttps } = require('./proxy');
 const { matchWorkspaceFile, positionFromStack, stylesheetSource } = require('./sourcemap');
 const { createHandler } = require('./server');
-const { encode, applyEdits, offsetOf } = require('./edits');
+const { encode, addDeclaration, applyEdits, offsetOf } = require('./edits');
 const { readStrings, elementCode, lookupTranslation } = require('./translations');
 
 const BASE_PORT = 5199;
@@ -124,13 +124,18 @@ async function resolveChain(pick) {
 // The stylesheet line of the first rule the page says styles this element, if it is in the project as written.
 // Tailwind, CSS modules and CSS-in-JS produce selectors the source doesn't contain, so they find nothing here.
 // A rule's file is Vite's path for the stylesheet, or the URL of a built CSS file (Next), mapped back through its source map.
+// The stylesheet in the workspace that a rule on the page comes from.
+async function ruleFile(rule, get, ask) {
+  const built = /^https?:/i.test(rule.file);
+  const rel = built ? (await stylesheetSource(rule.file, rule.selector, io(get))) || new URL(rule.file).pathname : rule.file;
+  return findWorkspaceFile(rel.replace(/\\/g, '/').replace(/\?.*$/, ''), ask);
+}
+
 async function resolveRule(pick, ask) {
   const get = cachedFetch();
   for (const rule of pick.rules) {
     try {
-      const built = /^https?:/i.test(rule.file);
-      const rel = built ? (await stylesheetSource(rule.file, rule.selector, io(get))) || new URL(rule.file).pathname : rule.file;
-      const file = await findWorkspaceFile(rel.replace(/\\/g, '/').replace(/\?.*$/, ''), ask);
+      const file = await ruleFile(rule, get, ask);
       if (file === CANCELLED) return CANCELLED;
       if (!file) continue;
       const line = findRuleLine(await fs.promises.readFile(file, 'utf8'), rule.selector);
@@ -440,12 +445,14 @@ const spots = new Map();
 let lastSpot = 0;
 
 // before: what stands in front of the value, so the same "0" further down after an edit isn't taken for it.
-function offer({ file, source, offset, length, kind, quote }) {
+function offer({ file, source, offset, length = 0, kind, quote, around }) {
   const id = `s${++lastSpot}`;
-  spots.set(id, { file, offset, old: source.slice(offset, offset + length), before: source.slice(Math.max(0, offset - 30), offset), kind, quote });
+  spots.set(id, { file, offset, old: source.slice(offset, offset + length), before: source.slice(Math.max(0, offset - 30), offset), kind, quote, around });
   if (spots.size > 2000) spots.delete(spots.keys().next().value);
   return id;
 }
+
+const GONE = 'this element was picked before the extension restarted. Pick it again';
 
 const relative = (file) => vscode.workspace.asRelativePath(file);
 // Outside the workspace the "relative" path stays absolute.
@@ -498,7 +505,57 @@ async function findWords(pick) {
   return all.length ? { state: 'choose', places: all.slice(0, 20).map((h) => wordPlace(h.file, h.source, h)) } : { state: 'data', places: [] };
 }
 
-const inspect = async (pick) => ({ words: await findWords(pick), groups: [] });
+// The colours a stylesheet already uses, its variables first, to choose from.
+function coloursIn(source) {
+  const names = [...source.matchAll(/(--[\w-]+)\s*:\s*#[\da-f]{3,8}\b/gi)].map((m) => `var(${m[1]})`);
+  const hexes = [...source.matchAll(/:[^;{}]*?(#[\da-f]{3,8})\b/gi)].map((m) => m[1].toLowerCase());
+  return [...new Set([...names, ...hexes])].slice(0, 24);
+}
+
+// The rules the page named, with their values in the project's stylesheets. `rule` is the number of the rule in the page's list.
+// Left out: rules that aren't written in the project, such as a library's or Tailwind's own classes.
+async function findStyles({ cascade }) {
+  const get = cachedFetch();
+  const found = await Promise.all(cascade.map(async (r, rule) => {
+    try {
+      const file = await ruleFile(r, get, false);
+      if (!file || file === CANCELLED || !mayWrite(file)) return null;
+      const source = await docText(file);
+      const lines = findRuleLines(source, r.selector);
+      if (!lines.length) return null;
+      // The same selector can come again, as inside @media. Which one this is, is only certain when page and file have equally many.
+      const certain = lines.length === r.total && r.nth < lines.length;
+      const line = certain ? lines[r.nth] : lines[0];
+      const spot = (d) => offer({ file, source, offset: offsetOf(source, d.line, d.column), length: d.length, kind: 'css' });
+      const { offset, text } = addDeclaration(source, line, '\0');
+      return {
+        rule,
+        selector: r.selector,
+        where: `${relative(file)}:${line}`,
+        at: offer({ file, source, offset: offsetOf(source, line, 1), kind: 'place' }),
+        add: certain ? offer({ file, source, offset, kind: 'add', around: text.split('\0') }) : undefined,
+        // Sass and Less work these out while building, so the page can't show them before a save.
+        decls: ruleDeclarations(source, line).map((d) => ({ prop: d.prop, value: d.value, spot: certain && !/[$@]|#\{/.test(d.prop + d.value) ? spot(d) : undefined })),
+        colours: coloursIn(source),
+      };
+    } catch (err) {
+      log.appendLine(`style lookup failed for ${r.file}: ${err.message}`);
+      return null;
+    }
+  }));
+  return found.filter(Boolean);
+}
+
+async function inspect(pick) {
+  const [words, groups] = await Promise.all([findWords(pick), findStyles(pick)]);
+  return { words, groups };
+}
+
+async function goTo({ spot }) {
+  const s = spots.get(spot);
+  if (!s) throw new Error(GONE);
+  await openAt(s.file, (await docText(s.file)).slice(0, s.offset).split('\n').length, 1);
+}
 
 // id -> what a save changed, to put it back.
 const saves = new Map();
@@ -527,9 +584,10 @@ async function save({ edits }) {
   const files = new Map();
   for (const { spot, value } of edits) {
     const s = spots.get(spot);
-    if (!s) throw new Error('this element was picked before the extension restarted. Pick it again');
+    if (!s || s.kind === 'place') throw new Error(GONE);
+    const text = encode(s.kind, value, s.quote);
     if (!files.has(s.file)) files.set(s.file, []);
-    files.get(s.file).push({ ...s, text: encode(s.kind, value, s.quote) });
+    files.get(s.file).push({ ...s, text: s.around ? s.around.join(text) : text });
   }
   const changes = [];
   for (const [file, list] of files) {
@@ -547,7 +605,8 @@ async function save({ edits }) {
   if (saves.size > 20) saves.delete(saves.keys().next().value);
   const where = ({ file, list, after }) => list.map((e) => {
     const shift = list.reduce((n, o) => (o.offset < e.offset ? n + o.text.length - o.old.length : n), 0);
-    return `${relative(file)}:${after.slice(0, e.offset + shift).split('\n').length}`;
+    // An added line starts with the end of the one before it.
+    return `${relative(file)}:${after.slice(0, e.offset + shift + e.text.search(/[^;\s]/)).split('\n').length}`;
   });
   return { saved: [...new Set(changes.flatMap(where))], unsaved, undo };
 }
@@ -566,7 +625,7 @@ async function undo({ undo: id }) {
   return { undone: true };
 }
 
-const RUN = { pick: mention, open: openCode, css: openCss, peek, inspect, save, undo };
+const RUN = { pick: mention, open: openCode, css: openCss, peek, inspect, save, undo, goto: goTo };
 
 const handle = createHandler({
   pickerJs: PICKER_JS,

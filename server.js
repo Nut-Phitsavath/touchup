@@ -13,12 +13,13 @@ const PARSERS = {
   '/inspect': parsePick,
   '/save': parseSave,
   '/undo': (raw) => ({ undo: String(raw?.undo) }),
+  '/goto': (raw) => ({ spot: String(raw?.spot) }),
 };
 
 // Raised when what a page sends changes. After an update, windows that haven't reloaded still run the old version and would refuse it.
 const PROTOCOL = 3;
 
-// run(kind, pick) does the editor work for a 'pick' (a note and several elements), 'open', 'css', 'peek', 'inspect', 'save' or 'undo', and may return something for the page; ownPort() is this window's port right now.
+// run(kind, pick) does the editor work for a 'pick' (a note and several elements), 'open', 'css', 'peek', 'inspect', 'save', 'undo' or 'goto', and may return something for the page; ownPort() is this window's port right now.
 function createHandler({ pickerJs, ports, ownPort, lastFocused, log, run, onError }) {
   let queue = Promise.resolve();
 

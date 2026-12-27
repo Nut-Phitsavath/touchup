@@ -18,6 +18,9 @@ const shop = path.join(dir, 'Shop.jsx');
 const menu = path.join(dir, 'menu.js');
 const SHOP = 'const bill = ["Latte"]\nconst a = <b>{name}</b>\nconst b = <b>{price}</b>\nconst c = <Tag label="New" />\nconst d = <b>{a}</b>, e = <b>Go</b>\nconst f = <p><b>Yes</b><i>Yes</i></p>\n';
 const MENU = "export const menu = ['Latte', 'Mocha']\n";
+const sheet = path.join(dir, 'shop.css');
+const SHEET = '.pay {\n  color: #FFF;\n  background: $brand;\n}\n.row button { min-height: 52px; color: var(--ink) }\n@media (max-width: 600px) {\n  .pay { color: #2f6b4f; }\n}\n';
+fs.writeFileSync(sheet, SHEET);
 fs.writeFileSync(shop, SHOP);
 fs.writeFileSync(menu, MENU);
 // path -> text typed in the editor and not saved.
@@ -55,7 +58,7 @@ const vscode = {
   ThemeColor: class {},
   workspace: {
     asRelativePath: (p) => path.relative(dir, p.fsPath || p),
-    findFiles: async () => [file, dictionary, button, shop, menu].map(uri),
+    findFiles: async (glob) => (glob.endsWith('.css') ? [sheet] : [file, dictionary, button, shop, menu]).map(uri),
     get textDocuments() { return [...unsaved.keys()].map(document); },
     openTextDocument: async (u) => document(u.fsPath),
     // Like VS Code: positions are those of the text before the edit, and the document is dirty until it is saved.
@@ -117,7 +120,7 @@ server.createHandler = (options) => ((run = options.run), () => {});
 const { activate } = require('./extension');
 Module._load = load;
 
-const pick = { selector: '#x', text: 'Add to cart', components: ['Card'], source: `${file}:2`, stack: '', owners: [], rules: [] };
+const pick = { selector: '#x', text: 'Add to cart', components: ['Card'], source: `${file}:2`, stack: '', owners: [], rules: [], cascade: [] };
 const tab = (name, isPreview) => ({ input: { uri: uri(path.join(dir, name)) }, isPreview });
 const open = () => groups.map((g) => g.tabs.map((t) => path.basename(t.input.uri.fsPath)));
 
@@ -254,7 +257,7 @@ test('a dev server on an unusual port can be chosen when another app is on a usu
   assert.deepEqual(proxied, [3005]);
 });
 
-const TEXTS = { [dictionary]: fs.readFileSync(dictionary, 'utf8'), [shop]: SHOP, [menu]: MENU };
+const TEXTS = { [dictionary]: fs.readFileSync(dictionary, 'utf8'), [shop]: SHOP, [menu]: MENU, [sheet]: SHEET };
 const disk = (f) => fs.readFileSync(f, 'utf8');
 const inShop = (line, column, text) => ({ ...pick, text, components: ['Shop'], source: `${shop}:${line}:${column}` });
 // The files as they were, then what the box would show for the element.
@@ -350,4 +353,48 @@ test('undo refuses once something was typed after the save', async () => {
 test('an id the extension never gave out is refused', async () => {
   await assert.rejects(saveAll(['s999999', 'x']), /pick it again/i);
   await assert.rejects(run('undo', { undo: 'u999' }), /Cmd\+Z/);
+});
+
+const styled = (...cascade) => ({ ...inShop(3, 11, ''), cascade: cascade.map(([selector, nth = 0, total = 1]) => ({ file: sheet, selector, nth, total })) });
+const groupsOf = async (...rules) => {
+  await wordsOf(pick);
+  return (await run('inspect', styled(...rules))).groups;
+};
+
+test('the values of each rule come with their place, and one is saved without touching the rest', async () => {
+  const [pay, row] = await groupsOf(['.pay', 0, 2], ['.row button']);
+  assert.deepEqual([pay.rule, pay.selector, pay.where, row.rule, row.where], [0, '.pay', 'shop.css:1', 1, 'shop.css:5']);
+  assert.deepEqual(pay.decls.map((d) => [d.prop, d.value, !!d.spot]), [['color', '#FFF', true], ['background', '$brand', false]]);
+  assert.deepEqual(pay.colours, ['#fff', '#2f6b4f']);
+  const r = await saveAll([row.decls[0].spot, '64px']);
+  assert.deepEqual(r.saved, ['shop.css:5']);
+  assert.equal(disk(sheet), SHEET.replace('52px', '64px'));
+});
+
+test('a selector written twice is told apart by its order, and not guessed when the page has more of them', async () => {
+  const [small] = await groupsOf(['.pay', 1, 2]);
+  assert.equal(small.where, 'shop.css:7');
+  await saveAll([small.decls[0].spot, 'red']);
+  assert.equal(disk(sheet), SHEET.replace('#2f6b4f', 'red'));
+  const [unsure] = await groupsOf(['.pay', 0, 3]);
+  assert.deepEqual([unsure.where, unsure.add, unsure.decls.some((d) => d.spot)], ['shop.css:1', undefined, false]);
+});
+
+test('a property is added to the rule, together with a changed value', async () => {
+  const [pay, row] = await groupsOf(['.pay', 0, 2], ['.row button']);
+  const r = await saveAll([pay.add, 'Font-weight :  700 '], [row.add, 'gap: 4px'], [row.decls[1].spot, 'red']);
+  assert.equal(disk(sheet), SHEET.replace('$brand;\n', '$brand;\n  font-weight: 700;\n').replace('color: var(--ink) }', 'color: red; gap: 4px; }'));
+  assert.deepEqual(r.saved, ['shop.css:4', 'shop.css:6']);
+  const [again] = await groupsOf(['.pay', 0, 2]);
+  for (const bad of ['700', 'a b: 1', 'color:', 'color: red; } body { top: 0', '}: x']) await assert.rejects(saveAll([again.add, bad]), undefined, bad);
+  assert.equal(disk(sheet), SHEET);
+});
+
+test('a rule that is nowhere in the project is left out, and a rule opens in the editor', async () => {
+  assert.deepEqual(await groupsOf(['.px-4']), []);
+  const [, row] = await groupsOf(['.pay', 0, 2], ['.row button']);
+  groups.splice(0, 9, { viewColumn: 1, tabs: [] });
+  await run('goto', { spot: row.at });
+  assert.equal(shown.start.line, 4);
+  await assert.rejects(saveAll([row.at, 'x']), /pick it again/i);
 });

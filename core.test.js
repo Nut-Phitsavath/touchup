@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { isAllowedOrigin, isAllowedHost, parsePick, chooseTarget, cleanLogLine, findComponent, isProjectSource, parseSource, findRuleLine, findText, ruleDeclarations, parsePicks, findClasses } = require('./core');
+const { isAllowedOrigin, isAllowedHost, parsePick, chooseTarget, cleanLogLine, findComponent, isProjectSource, parseSource, findRuleLine, findText, ruleDeclarations, parsePicks, findClasses, findRuleLines } = require('./core');
 
 const valid = { url: 'http://localhost:3000/', selector: 'main > button.save', tag: 'button', components: ['SaveButton'], source: null };
 
@@ -279,4 +279,15 @@ test('findClasses finds the class strings in an element that end up on the page'
   assert.deepEqual(findClasses('<div><b class="a b">x</b></div>', 1, 6, 'b'), [{ value: 'a b', line: 1, column: 16, length: 3 }]);
   assert.deepEqual(findClasses('<b className={styles.card}>x</b>', 1, 1, '_card_1x'), []);
   assert.deepEqual(findClasses('<b className="">x</b>', 1, 1, ''), []);
+});
+
+test('every rule with a selector is found, in the order of the file', () => {
+  assert.deepEqual(findRuleLines('.a { top: 0 }\n@media print { .a { top: 1px } }\n.b { .a { top: 2px } }\n/* .a { } */', '.a'), [1, 2]);
+  assert.deepEqual(findRuleLines('.a { top: 0 }', '.b'), []);
+});
+
+test('the rules the box asks about are cleaned like everything else from a page', () => {
+  const rule = { file: 'a.css', selector: '.a', nth: 1, total: 2, extra: 'x' };
+  assert.deepEqual(parsePick({ selector: '#x', cascade: [rule, { file: 'a.css' }, { file: 'a.css', selector: '.b', nth: 'x' }] }).cascade, [{ file: 'a.css', selector: '.a', nth: 1, total: 2 }]);
+  assert.equal(parsePick({ selector: '#x', cascade: Array(100).fill(rule) }).cascade.length, 40);
 });
