@@ -106,7 +106,7 @@ async function resolveChain(pick) {
       const file = pos && (await findWorkspaceFile(pos.rel, false));
       if (file && file !== CANCELLED) chain.push({ file, line: pos.line, column: pos.column, name: owner.name, hasText: owner.hasText });
     } catch (err) {
-      log.appendLine(`call site lookup failed for <${owner.name}>: ${err.message}`);
+      log.appendLine(`call site lookup failed for <${owner.name || 'unnamed component'}>: ${err.message}`);
     }
   }
   return chain;
@@ -142,7 +142,7 @@ async function openAt(file, line, column, length = 0) {
   const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
   // A stale build can point past the end of an edited file: the position is kept inside it.
   const at = doc.validatePosition(new vscode.Position(Math.max(0, line - 1), Math.max(0, column - 1)));
-  const selection = doc.validateRange(new vscode.Range(at, at.translate(0, length)));
+  const selection = doc.validateRange(new vscode.Range(at, doc.positionAt(doc.offsetAt(at) + length)));
   // A browser or Claude tab stays visible: the code opens beside it, not over it.
   const inEditor = vscode.window.tabGroups.activeTabGroup.activeTab?.input instanceof vscode.TabInputText;
   const editor = await vscode.window.showTextDocument(doc, { preview: true, selection, viewColumn: inEditor ? vscode.ViewColumn.Active : vscode.ViewColumn.Beside });
@@ -198,7 +198,7 @@ async function openCode(pick) {
       ...(rule && !decls.length ? [group('Style'), { label: rule.selector, description: where(rule.file, rule.line), go: () => openAt(rule.file, rule.line, 1) }] : []),
       group('Code'),
       { label: 'the element itself', description: where(exact.file, exact.line || 1), detail: exact.line ? await lineText(exact.file, exact.line) : '', go: () => openAt(exact.file, exact.line || 1, exact.column) },
-      ...(await Promise.all(chain.map(async (c) => ({ label: `where <${c.name}> is used`, description: where(c.file, c.line), detail: await lineText(c.file, c.line), go: () => openAt(c.file, c.line, c.column) })))),
+      ...(await Promise.all(chain.map(async (c) => ({ label: c.name ? `where <${c.name}> is used` : 'where this component is used', description: where(c.file, c.line), detail: await lineText(c.file, c.line), go: () => openAt(c.file, c.line, c.column) })))),
     ];
     const choices = targets.filter((t) => t.go);
     if (choices.length === 1) return choices[0].go();
@@ -231,14 +231,15 @@ const samePath = (a, b) => typeof a === 'string' && a.toLowerCase() === b.toLowe
 
 // insertAtMention only reads the active editor, so the file is shown for a moment, and closed again if we opened it.
 async function mentionFile(file, line) {
-  const wasOpen = vscode.window.tabGroups.all.some((g) => g.tabs.some((t) => samePath(t.input?.uri?.fsPath, file)));
+  const openIn = vscode.window.tabGroups.all.find((g) => g.tabs.some((t) => samePath(t.input?.uri?.fsPath, file)));
   const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
   const selection = line ? doc.lineAt(Math.min(line, doc.lineCount) - 1).range : undefined;
-  await vscode.window.showTextDocument(doc, { preview: true, preserveFocus: false, selection });
+  // Not as a preview when it is new: that would replace the user's own preview tab, and closing it would lose both.
+  await vscode.window.showTextDocument(doc, { preview: !!openIn, preserveFocus: false, selection, viewColumn: openIn?.viewColumn });
   try {
     await vscode.commands.executeCommand('claude-vscode.insertAtMention');
   } finally {
-    if (!wasOpen) {
+    if (!openIn) {
       // By path, never "close active": the Claude panel can itself be the active tab.
       for (const group of vscode.window.tabGroups.all) {
         for (const tab of group.tabs) {
@@ -283,17 +284,18 @@ async function mention(pick) {
 const lastFocused = () => (vscode.window.state.focused ? Date.now() : focusedAt);
 
 const DEV_PORTS = [3000, 3001, 3002, 4200, 4321, 5173, 5174, 8000, 8080];
+const OTHER_PORT = 'Other port…';
 const proxies = new Map();
 
 async function chooseDevPort() {
   const open = await findOpenPorts(DEV_PORTS);
-  if (open.length === 1) return open[0];
-  if (open.length > 1) {
-    const picked = await vscode.window.showQuickPick(open.map(String), { placeHolder: 'Which dev server should the picker open?' });
-    return picked && Number(picked);
+  if (open.length) {
+    // Asked even for one: it can be another project's server while yours is on a port not checked here.
+    const picked = await vscode.window.showQuickPick([...open.map(String), OTHER_PORT], { placeHolder: 'Which dev server should the picker open?' });
+    if (picked !== OTHER_PORT) return picked && Number(picked);
   }
   const typed = await vscode.window.showInputBox({
-    prompt: 'No dev server found on the usual ports. Which port is yours on?',
+    prompt: open.length ? 'Which port is your dev server on?' : 'No dev server found on the usual ports. Which port is yours on?',
     validateInput: (v) => (/^\d{1,5}$/.test(v) && Number(v) >= 1 && Number(v) <= 65535 ? null : 'Enter a port number'),
   });
   return typed && Number(typed);

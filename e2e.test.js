@@ -130,8 +130,9 @@ async function harness(t, devPort) {
     await until(() => evaluate("(() => { const c = document.querySelector('.card'); return !!c && Object.keys(c).some((k) => k.startsWith('__reactFiber$')); })()"), 'React to render', 20000);
   };
   // Scrolls the element into view and clicks its middle like a mouse would.
-  const click = async (selector, modifiers = 0) => {
-    const at = await evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  const click = async (selector, modifiers = 0) =>
+    clickAt(await evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`), modifiers);
+  const clickAt = async (at, modifiers = 0) => {
     await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
     await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', clickCount: 1, modifiers });
     await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', clickCount: 1, modifiers });
@@ -145,6 +146,11 @@ async function harness(t, devPort) {
   };
   const wheel = (deltaY, modifiers = 0) => cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', ...mouse, deltaX: 0, deltaY, modifiers });
   const label = () => ui(`r.getElementById('label').textContent`);
+  // The element as painted on screen, as PNG data.
+  const shot = async (selector) => {
+    const clip = await evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height, scale: 1 }; })()`);
+    return (await cdp('Page.captureScreenshot', { clip })).data;
+  };
   const nextPicks = (n) => until(() => picks.length >= n && picks.splice(0, n), `${n} pick(s)`);
 
   // A cold Vite server optimizes dependencies on the first visit and then reloads the page,
@@ -152,7 +158,7 @@ async function harness(t, devPort) {
   await cdp('Page.navigate', { url: pageUrl });
   await until(() => evaluate("!!document.querySelector('.card')"), 'the first load');
   await sleep(2000);
-  return { picks, errors, evaluate, until, ui, picking, open, click, key, nextPicks, hover, wheel, label };
+  return { picks, errors, evaluate, until, ui, picking, open, click, key, nextPicks, hover, wheel, label, clickAt, shot };
 }
 
 test('picking in a real browser', { skip, timeout: 120000 }, async (t) => {
@@ -162,7 +168,7 @@ test('picking in a real browser', { skip, timeout: 120000 }, async (t) => {
   await vite.listen();
   t.after(() => vite.close());
   const devPort = vite.httpServer.address().port;
-  const { picks, errors, evaluate, until, ui, picking, open, click, key, nextPicks, hover, wheel, label } = await harness(t, devPort);
+  const { picks, errors, evaluate, until, ui, picking, open, click, key, nextPicks, hover, wheel, label, clickAt, shot } = await harness(t, devPort);
 
   await t.test('the picker is on when the page first opens', async () => {
     await open();
@@ -340,6 +346,73 @@ test('picking in a real browser', { skip, timeout: 120000 }, async (t) => {
     await wheel(100);
     await sleep(300);
     assert.match(await label(), /^article\.card/);
+  });
+
+  await t.test('a disabled button can be picked, once', async () => {
+    await open();
+    await click('.sold-out');
+    const [{ pick }] = await nextPicks(1);
+    assert.match(pick.selector, /button/);
+    await sleep(300);
+    assert.equal(picks.length, 0);
+  });
+
+  for (const [selector, label] of [['.ref-tag', 'With a ref'], ['.memo-tag', 'Memoized']]) {
+    await t.test(`${selector}: a component wrapped in forwardRef or memo is traced to where it is used`, async () => {
+      await open();
+      await click(selector);
+      const [{ pick }] = await nextPicks(1);
+      assert.deepEqual(pick.owners.map((o) => o.hasText), [true]);
+      const call = await sourceOf(pick.owners[0]);
+      assert.equal(call.line, lineOf('src/App.jsx', `label="${label}"`).line);
+    });
+  }
+
+  await t.test('an element inside a shadow root is picked, with the component around it and no page rules', async () => {
+    await open();
+    await evaluate(`document.querySelector('.tiny').insertAdjacentHTML('afterend', '<style data-vite-dev-id="/src/x.css">p { color: inherit }</style>')`);
+    await hover('.tricky > div');
+    assert.match(await label(), /^p .*<ShadowWidget>/);
+    await key('ArrowUp', 'ArrowUp', 38);
+    assert.match(await label(), /^div /, '↑ leaves the shadow root');
+    await key('ArrowDown', 'ArrowDown', 40);
+    await click('.tricky > div');
+    const [{ pick }] = await nextPicks(1);
+    assert.equal(pick.text, 'Text inside a shadow root');
+    assert.equal(pick.components[0], 'ShadowWidget');
+    assert.deepEqual(pick.rules, []);
+  });
+
+  await t.test('a nested CSS rule is reported with its full selector', async () => {
+    await open();
+    await evaluate(`document.querySelector('.tiny').insertAdjacentHTML('afterend', '<style data-vite-dev-id="/src/x.css">.tricky, .other { color: inherit; .tiny { color: red; } }</style>')`);
+    await click('.tiny');
+    const [{ pick }] = await nextPicks(1);
+    assert.equal(findRuleLine('.tricky, .other {\n  .tiny { color: red; }\n}', pick.rules[0].selector), 2);
+  });
+
+  await t.test('in a modal dialog the outline and the picker button stay on top and work', async () => {
+    await open();
+    await evaluate(`(() => {
+      document.body.insertAdjacentHTML('beforeend', '<dialog id="dlg"><p id="in-dialog">In a dialog</p></dialog>');
+      window.dialogClicks = 0;
+      const d = document.getElementById('dlg');
+      d.addEventListener('click', () => window.dialogClicks++);
+      d.showModal();
+    })()`);
+    await hover('#in-dialog');
+    const outlined = await shot('#in-dialog');
+    await key('Escape', 'Escape', 27);
+    await sleep(100);
+    assert.notEqual(outlined, await shot('#in-dialog'), 'the outline is painted over the dialog');
+    assert.equal(await evaluate(`document.getElementById('dlg').open`), true);
+
+    const toggle = await ui(`(() => { const b = r.getElementById('toggle').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+    await clickAt(toggle);
+    assert.equal(await picking(), true);
+    assert.equal(await evaluate('window.dialogClicks'), 0);
+    await click('#in-dialog');
+    assert.equal((await nextPicks(1))[0].pick.selector, '#in-dialog');
   });
 
   await t.test('the page throws no errors', () => {

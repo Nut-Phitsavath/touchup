@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
+const { pathToFileURL } = require('url');
 const { parseFrame, parseFrames, findSourceMap, originalPosition, sourcePath, matchWorkspaceFile, positionFromStack, stylesheetSource } = require('./sourcemap');
 
 const VITE_URL = 'http://localhost:7473/src/components/ProductCard.jsx';
@@ -136,4 +137,10 @@ test('stylesheetSource maps a rule in built CSS back to its stylesheet', async (
   assert.equal(await stylesheetSource('http://localhost:3000/c.css', '.a', io), '[project]/src/app/globals.css');
   assert.equal(await stylesheetSource('http://localhost:3000/c.css', '.missing', io), null);
   assert.equal(await stylesheetSource('https://evil.example/c.css', '.a', io), null);
+});
+
+test('a Server Component frame naming its file as a file:// URL (Next 16.4) gives the path on disk', () => {
+  const file = path.resolve('my app', '.next', 'server', '[root-of-the-server]__1._.js');
+  const url = pathToFileURL(file).href.replace('[', '%5B').replace(']', '%5D');
+  assert.deepEqual(parseFrames(`Error\n    at Badge (about://React/Prerender/${url}?9:119:263)`), [{ file, line: 119, column: 263 }]);
 });

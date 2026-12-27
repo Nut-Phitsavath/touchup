@@ -51,6 +51,22 @@
   let toastTimer;
 
   const isOurs = (e) => e.composedPath().includes(host);
+  // The element under the event, also inside a shadow root, where e.target only names the element that holds the root.
+  const targetOf = (e) => (e.composedPath()[0] instanceof Element ? e.composedPath()[0] : null);
+  const parentOf = (n) => n.parentElement || n.getRootNode().host || null;
+
+  // The browser paints modal dialogs and popovers above any z-index, latest on top, so the picker is one too and goes back on top after each.
+  const raise = () => {
+    if (!host.showPopover) return;
+    if (host.matches(':popover-open')) host.hidePopover();
+    host.showPopover();
+  };
+  // A modal dialog makes everything outside it unclickable, our button included, so a press there is recognised by its position.
+  const onBlockedToggle = (e) => {
+    if (isOurs(e) || !document.querySelector(':modal')) return false;
+    const r = toggle.getBoundingClientRect();
+    return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+  };
 
   function describe(el) {
     let s = el.tagName.toLowerCase();
@@ -76,14 +92,18 @@
   // ponytail: reads React's private fiber fields, so this gives nothing outside React and may need updating across majors.
   // Follows owners (who rendered this) rather than parents, which in Next are mostly its own router internals.
   // Server components are plain { name, owner } records, client ones are fibers.
+  // forwardRef and memo keep the component inside; one written inline there has no name at all.
+  const typeName = (type) => type?.displayName || type?.name || (type?.render && typeName(type.render)) || (type?.type && typeName(type.type)) || '';
+  const nameOf = (o) => o.name || typeName(o.type);
+
   function reactInfo(el) {
-    for (let n = el; n; n = n.parentElement) {
+    for (let n = el; n; n = parentOf(n)) {
       const key = Object.keys(n).find((k) => k.startsWith('__reactFiber$'));
       const fiber = key && n[key];
       if (!fiber) continue;
       const components = [];
       for (let o = fiber._debugOwner; o && components.length < 8; o = o._debugOwner || o.owner) {
-        const name = o.name || o.type?.displayName || o.type?.name;
+        const name = nameOf(o);
         if (name && !components.includes(name)) components.push(name);
       }
       if (!components.length) continue;
@@ -94,11 +114,11 @@
       const owners = [];
       for (let o = fiber._debugOwner; o && owners.length < 3; o = o._debugOwner || o.owner) {
         if (!(o._debugOwner || o.owner)) break;
-        const name = o.name || o.type?.displayName || o.type?.name;
+        const name = nameOf(o);
         const stack = o._debugStack?.stack || o.debugStack?.stack;
         const props = o.memoizedProps || o.props || {};
         const hasText = !!text && Object.values(props).some((v) => (typeof v === 'string' || typeof v === 'number') && String(v).trim() === text);
-        if (name && stack) owners.push({ name, stack, hasText });
+        if (stack) owners.push({ name, stack, hasText });
       }
       const s = fiber._debugSource;
       // React 19 dropped _debugSource; _debugStack says where this element's JSX ran, which the extension maps back to the source line.
@@ -109,7 +129,7 @@
 
   // Svelte dev builds put the template location on each element. Svelte 4 counts lines from 0 and also records `char`; Svelte 5 counts from 1.
   function svelteInfo(el) {
-    for (let n = el; n; n = n.parentElement) {
+    for (let n = el; n; n = parentOf(n)) {
       const loc = n.__svelte_meta?.loc;
       if (!loc?.file) continue;
       const name = loc.file.split(/[\\/]/).pop().replace(/\.svelte$/, '');
@@ -120,7 +140,7 @@
 
   // Vue keeps the owning component on each element. In dev its type knows the .vue file, but not the line.
   function vueInfo(el) {
-    for (let n = el; n; n = n.parentElement) {
+    for (let n = el; n; n = parentOf(n)) {
       let c = n.__vueParentComponent;
       if (!c) continue;
       const file = c.type?.__file || '';
@@ -145,22 +165,29 @@
     const own = [...el.classList].map((c) => `.${CSS.escape(c)}`).concat(el.id ? [`#${CSS.escape(el.id)}`] : []);
     const direct = (selector) => selector.split(',').some((s) => s.trim().split(/[\s>+~]+/).pop().split(/(?=[.#:[])/).some((t) => own.includes(t)));
     const found = [];
-    const walk = (rules, file) => {
+    const split = (s) => s.split(/,(?![^(]*\))/).map((part) => part.trim());
+    // parents: the selectors a nested rule sits in. Its full selector is what the source lookup can find.
+    const walk = (rules, file, parents) => {
       for (const rule of rules) {
         if (rule.selectorText) {
+          const own = split(rule.selectorText);
+          const list = parents ? parents.flatMap((p) => own.map((s) => (s.includes('&') ? s.replaceAll('&', p) : `${p} ${s}`))) : own;
+          const selector = parents ? list.join(', ') : rule.selectorText;
           let hit = false;
           try {
-            hit = el.matches(rule.selectorText);
+            hit = el.matches(selector);
           } catch {
             // Selectors like ::before can't be matched against an element.
           }
-          if (hit) found.push({ file, selector: rule.selectorText, direct: direct(rule.selectorText) });
+          if (hit) found.push({ file, selector, direct: direct(selector) });
+          if (rule.cssRules?.length) walk(rule.cssRules, file, list);
         } else if (rule.cssRules && (!rule.media || matchMedia(rule.media.mediaText).matches)) {
-          walk(rule.cssRules, file);
+          walk(rule.cssRules, file, parents);
         }
       }
     };
-    for (const sheet of document.styleSheets) {
+    // A shadow root has its own stylesheets; the page's don't reach into it.
+    for (const sheet of el.getRootNode().styleSheets || []) {
       const file = sheet.ownerNode?.dataset?.viteDevId || sheet.href || '';
       if (!file) continue;
       try {
@@ -239,9 +266,23 @@
     }
   }
 
+  // Browsers send no click for a disabled control, only pointer events. Some do for what is inside it: that click is swallowed.
+  // Added before swallow, which stops every listener after it.
+  let pressed = null;
+  let pickedOnRelease = false;
+  addEventListener('pointerdown', (e) => (pressed = targetOf(e)), true);
+  addEventListener('pointerup', (e) => {
+    const el = targetOf(e);
+    if (!picking || isOurs(e) || onBlockedToggle(e) || e.button !== 0 || el !== pressed || !el?.closest(':disabled')) return;
+    pickAt(e);
+    // The mouseup and click of this same press come before the timeout.
+    pickedOnRelease = true;
+    setTimeout(() => (pickedOnRelease = false));
+  }, true);
+
   // Stop the app seeing presses while picking, so a picked link or button does nothing.
   const swallow = (e) => {
-    if (!picking || isOurs(e)) return;
+    if (!onBlockedToggle(e) && !pickedOnRelease && (!picking || isOurs(e))) return;
     e.preventDefault();
     e.stopImmediatePropagation();
   };
@@ -251,20 +292,20 @@
   let hovered = null;
   addEventListener('mousemove', (e) => {
     if (!picking || isOurs(e)) return;
-    const el = e.target;
+    const el = targetOf(e);
     // Only a new element under the mouse resets the level, so a small move keeps a chosen parent.
-    if (el instanceof Element && el !== hovered) highlight((hovered = el));
+    if (el && el !== hovered) highlight((hovered = el));
   }, true);
 
   // up: one level out, stopping at <body>. down: one level back toward the hovered element.
   function climb(up) {
     if (!current || !hovered) return;
     if (up) {
-      if (current.parentElement && current !== document.body) highlight(current.parentElement);
+      if (parentOf(current) && current !== document.body) highlight(parentOf(current));
       return;
     }
-    for (let n = hovered; n && n !== current; n = n.parentElement) {
-      if (n.parentElement === current) return highlight(n);
+    for (let n = hovered; n && n !== current; n = parentOf(n)) {
+      if (parentOf(n) === current) return highlight(n);
     }
   }
 
@@ -278,15 +319,25 @@
     climb(e.deltaY < 0);
   }, { capture: true, passive: false });
 
-  addEventListener('click', (e) => {
-    if (!picking || isOurs(e)) return;
-    swallow(e);
+  function pickAt(e) {
     // A level chosen with ↑ or Alt+scroll wins over the element right under the mouse.
-    const el = current && e.target instanceof Node && current.contains(e.target) ? current : e.target instanceof Element ? e.target : current;
+    const el = current && e.composedPath().includes(current) ? current : targetOf(e) || current;
     if (!el) return;
     // Alt+Shift+click opens the CSS, so Shift only keeps picking on for plain mentions.
     if (!e.shiftKey || e.altKey) setPicking(false);
     send(el, e.altKey ? (e.shiftKey ? 'css' : 'open') : 'pick');
+  }
+
+  addEventListener('click', (e) => {
+    if (onBlockedToggle(e)) {
+      swallow(e);
+      setPicking(!picking);
+      return;
+    }
+    if (pickedOnRelease) return swallow(e);
+    if (!picking || isOurs(e)) return;
+    swallow(e);
+    pickAt(e);
   }, true);
 
   addEventListener('keydown', (e) => {
@@ -307,7 +358,11 @@
   addEventListener('scroll', () => current && highlight(current), { capture: true, passive: true });
   toggle.addEventListener('click', () => setPicking(!picking));
 
+  host.popover = 'manual';
   document.documentElement.appendChild(host);
+  raise();
+  new MutationObserver((changes) => changes.some((c) => c.target.matches(':modal')) && raise()).observe(document, { subtree: true, attributeFilter: ['open'] });
+  addEventListener('toggle', (e) => e.target !== host && e.newState === 'open' && raise(), true);
   report(`picker loaded on ${location.href}`);
 
   // On when the page first opens, since opening it means you want to pick. A refresh shouldn't re-arm it.

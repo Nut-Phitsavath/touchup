@@ -1,5 +1,6 @@
 import { ProductCard } from './components/ProductCard'
 import { SignupForm } from './components/SignupForm'
+import { MemoTag, RefTag } from './components/RefTag'
 import { ShadowWidget } from './components/ShadowWidget'
 
 const checks = [
@@ -58,6 +59,8 @@ export default function App() {
             <div className="stack"><div className="under">Under</div><div className="over">Overlapping</div></div>
             <svg width="48" height="48" viewBox="0 0 24 24" role="img" aria-label="SVG icon"><circle cx="12" cy="12" r="10" fill="#1a73e8" /></svg>
             <p className="tiny">Very small text</p>
+            <button className="sold-out" disabled><span>Sold out</span></button>
+            <p><RefTag label="With a ref" /> <MemoTag label="Memoized" /></p>
           </div>
         </section>
       </main>

@@ -17,7 +17,8 @@ function parseFrames(stack) {
     const server = line.match(/about:\/\/React\/[^/]+\/([^?\s()]+)(?:\?\d+)?:(\d+):(\d+)\)?\s*$/);
     if (server) {
       try {
-        frames.push({ file: decodeURIComponent(server[1]), line: Number(server[2]), column: Number(server[3]) });
+        // Next 16.4 names the file as a file:// URL, earlier versions as a plain path.
+        frames.push({ file: server[1].startsWith('file:') ? fileURLToPath(server[1]) : decodeURIComponent(server[1]), line: Number(server[2]), column: Number(server[3]) });
       } catch {
         // A malformed escape: not a frame we can read.
       }

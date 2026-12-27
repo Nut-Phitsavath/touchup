@@ -184,3 +184,73 @@ test('parsePick keeps the text for the source search and each owner marks whethe
   assert.equal(pick.text, 'New');
   assert.deepEqual(pick.owners.map((o) => o.hasText), [true, false]);
 });
+
+const selected = (src, text) => {
+  const hit = findText(src, 1, text);
+  if (!hit) return null;
+  const start = src.split('\n').slice(0, hit.line - 1).reduce((n, l) => n + l.length + 1, 0) + hit.column - 1;
+  return { before: src.slice(0, start), text: src.slice(start, start + hit.length) };
+};
+
+test('findText never selects part of a component, handler or class name', () => {
+  assert.deepEqual(selected('<NewBadge tag="New" />', 'New'), { before: '<NewBadge tag="', text: 'New' });
+  assert.deepEqual(selected('<button onClick={onAdd} className="Add">Add</button>', 'Add'), { before: '<button onClick={onAdd} className="Add">', text: 'Add' });
+  assert.equal(findText('<Add label={t("cart.add")} />', 1, 'Add'), null);
+  assert.equal(findText('<b className="new">{kind}</b>', 1, 'new'), null);
+});
+
+test('findText finds text in every way JSX can write a literal', () => {
+  for (const src of ["<b>{x ? 'New' : null}</b>", '<b>{`New`}</b>', '<b> New {" "}</b>', '<b>\n  New\n</b>']) assert.equal(selected(src, 'New')?.text, 'New', src);
+  assert.deepEqual(selected('<Count gap={13} value={3} />', '3'), { before: '<Count gap={13} value={', text: '3' });
+});
+
+test('findText finds text wrapped over lines, selecting all of it', () => {
+  assert.deepEqual(selected('<p>\n  Add to\n  cart\n</p>', 'Add to cart'), { before: '<p>\n  ', text: 'Add to\n  cart' });
+  assert.equal(selected("<p>Add to{' '}\n  cart</p>", 'Add to cart').text, "Add to{' '}\n  cart");
+});
+
+test('findText finds text written with HTML entities or escaped quotes', () => {
+  assert.equal(selected('<p>Terms &amp; Conditions</p>', 'Terms & Conditions').text, 'Terms &amp; Conditions');
+  assert.equal(selected('<p>Don&apos;t&nbsp;go</p>', "Don't go").text, 'Don&apos;t&nbsp;go');
+  assert.equal(selected("<p>{'Don\\'t'}</p>", "Don't").text, "Don\\'t");
+});
+
+test('findRuleLine skips commented-out rules', () => {
+  assert.equal(findRuleLine('/*\n.card { color: red }\n*/\n.card { color: blue }', '.card'), 4);
+  assert.equal(findRuleLine('// .card { color: red }\n.card { color: blue }', '.card'), 2);
+  assert.equal(findRuleLine('.a { background: url(http://x.test/a.png) }\n.card { }', '.card'), 2);
+});
+
+test('findRuleLine finds nested rules by the selector the browser reports', () => {
+  const scss = [
+    "// don't trip on this apostrophe",
+    '.card, .tile {',
+    '  color: red;',
+    '  .title { color: blue; }',
+    '  &:hover { color: green; }',
+    '  &-wide { width: #{$w}; }',
+    '  @media (min-width: 600px) {',
+    '    > li { color: pink; }',
+    '  }',
+    '}',
+    '.title { color: black; }',
+  ].join('\n');
+  assert.equal(findRuleLine(scss, '.card .title, .tile .title'), 4);
+  assert.equal(findRuleLine(scss, '.card:hover, .tile:hover'), 5);
+  assert.equal(findRuleLine(scss, '.card-wide, .tile-wide'), 6);
+  assert.equal(findRuleLine(scss, '.card > li, .tile > li'), 8);
+  assert.equal(findRuleLine(scss, '.title'), 11);
+});
+
+test('findRuleLine matches attribute selectors however they are quoted', () => {
+  for (const q of ['', '"', "'"]) assert.equal(findRuleLine(`input[type=${q}text${q}] { }`, 'input[type="text"]'), 1);
+});
+
+test('findRuleLine reads only the style block of a Vue or Svelte file', () => {
+  assert.equal(findRuleLine('<template><p>Don\'t {{ x }}</p></template>\n<style lang="scss">\n.card { .title { } }\n</style>', '.card .title'), 3);
+});
+
+test('ruleDeclarations is not thrown off by // comments', () => {
+  const scss = ['.card {', "  // don't: use red;", '  color: blue; // was red', '  margin: 0;', '}'].join('\n');
+  assert.deepEqual(ruleDeclarations(scss, 1).map((d) => `${d.prop}=${d.value}@${d.line}:${d.column}`), ['color=blue@3:10', 'margin=0@4:11']);
+});

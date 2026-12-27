@@ -47,13 +47,46 @@ function parsePick(raw) {
 
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// The line where a rule with exactly this selector starts in a stylesheet, or null.
-// The selector must open the rule, so ".over" doesn't match the ".over" inside ".under, .over {".
-function findRuleLine(css, selector) {
-  const part = (p) => escapeRegExp(p.trim()).replace(/\s*(\\\+|>|~)\s*/g, '\\s*$1\\s*').replace(/\s+/g, '\\s+');
-  const pattern = selector.split(',').map(part).join('\\s*,\\s*');
-  const m = new RegExp(`(?:^|[}/;])[ \\t]*(${pattern})\\s*\\{`, 'm').exec(css);
-  return m ? css.slice(0, m.index + m[0].indexOf(m[1])).split('\n').length : null;
+// Commas inside parentheses, as in :is(a, b), don't separate selectors.
+const selectorList = (s) => s.split(/,(?![^(]*\))/).map((part) => part.trim());
+
+// The browser respaces selectors and quotes attribute values, so both sides are compared in one form, in any order.
+const selectorKey = (list) =>
+  list
+    .map((s) => s.replace(/=\s*(["'])(.*?)\1/g, '=$2').replace(/\s+/g, ' ').replace(/ ?([>+~,()]) ?/g, '$1').trim())
+    .sort()
+    .join();
+
+const nestSelectors = (parents, list) => (parents.length ? parents.flatMap((p) => list.map((s) => (s.includes('&') ? s.replaceAll('&', p) : `${p} ${s}`))) : list);
+
+const QUOTED = String.raw`"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|url\((?!\s*["'])[^)]*\)`;
+const blank = (s) => s.replace(/[^\n]/g, ' ');
+
+// Same length, so offsets still fit the file. A // inside a string or url() is not a comment.
+const blankComments = (css) => css.replace(new RegExp(String.raw`${QUOTED}|/\*[\s\S]*?(?:\*/|$)|//[^\n]*`, 'g'), (m) => (m[0] === '/' ? blank(m) : m));
+
+// The line where a rule with exactly this selector starts in a stylesheet, or null. Nested rules (CSS, Sass, Less) count
+// as the full selector the browser reports: ".title" inside ".card" is ".card .title".
+function findRuleLine(source, selector) {
+  // In a .vue or .svelte file, everything outside <style> is blanked.
+  const styles = /<style[\s>]/.test(source) ? source.replace(/(^|<\/style>)[\s\S]*?(<style[^>]*>|$)/g, blank) : source;
+  const css = blankComments(styles);
+  const wanted = selectorKey(selectorList(selector));
+  const stack = [[]];
+  let start = 0;
+  for (const m of css.matchAll(new RegExp(String.raw`${QUOTED}|[#@]\{[^}]*\}|[;{}]`, 'g'))) {
+    if (!/^[;{}]$/.test(m[0])) continue;
+    if (m[0] === '{') {
+      const prelude = css.slice(start, m.index);
+      const parents = stack[stack.length - 1];
+      // @media and the like don't change what the rules inside them are nested in.
+      const rule = prelude.trim().startsWith('@') ? parents : nestSelectors(parents, selectorList(prelude));
+      if (rule !== parents && selectorKey(rule) === wanted) return css.slice(0, start + prelude.search(/\S/)).split('\n').length;
+      stack.push(rule);
+    } else if (m[0] === '}' && stack.length > 1) stack.pop();
+    start = m.index + 1;
+  }
+  return null;
 }
 
 const cleanLogLine = (v) => oneLine(v, 200);
@@ -94,21 +127,34 @@ function parseSource(source) {
   return m ? { path: m[1], line: m[2] ? Number(m[2]) : null, column: Number(m[3] || 1) } : null;
 }
 
+// How a character of on-page text can be written in the source.
+const WRITTEN = { '&': '(?:&amp;|&)', '<': '(?:&lt;|<)', '>': '(?:&gt;|>)', '"': '(?:&quot;|\\\\"|")', "'": "(?:&apos;|&#39;|\\\\'|')", '’': '(?:&rsquo;|’)' };
+const SPACE = String.raw`(?:\s|&nbsp;|\{\s*(?:' '|" ")\s*\})+`;
+
 // Where `text` is written in the source, searching `span` lines from fromLine (1-based), as { line, column, length }.
 // A JSX element or a call with its props can run over several lines, hence the span.
+// Only a whole literal counts: text between tags, a quoted string or a number in braces. "New" in <NewBadge> or a class name is code.
 function findText(source, fromLine, text, span = 10) {
   if (!text) return null;
   const lines = source.split('\n');
-  for (let i = Math.max(0, fromLine - 1); i < Math.min(lines.length, fromLine - 1 + span); i++) {
-    const col = lines[i].indexOf(text);
-    if (col >= 0) return { line: i + 1, column: col + 1, length: text.length };
-  }
-  return null;
+  const start = lines.slice(0, fromLine - 1).reduce((n, l) => n + l.length + 1, 0);
+  const part = lines.slice(fromLine - 1, fromLine - 1 + span).join('\n');
+  const written = text.trim().split(/\s+/).map((word) => word.replace(/[\s\S]/g, (c) => WRITTEN[c] || escapeRegExp(c))).join(SPACE);
+  const forms = [
+    String.raw`(?<=[>}]\s*)${written}(?=\s*[<{])`,
+    String.raw`(?<!\b(?:class|className|aria-[\w-]+)=\{?["'${'`'}]\s*)(?<=(["'${'`'}])\s*)${written}(?=\s*\1)`,
+    ...(/^[\d.]+$/.test(text) ? [String.raw`(?<=\{\s*)${written}(?=\s*\})`] : []),
+  ];
+  const hit = new RegExp(forms.join('|')).exec(part);
+  if (!hit) return null;
+  const before = source.slice(0, start + hit.index).split('\n');
+  return { line: before.length, column: before[before.length - 1].length + 1, length: hit[0].length };
 }
 
 // The declarations of the CSS rule that starts on `line` (1-based), each with where its value sits, so the value can be selected.
 // Skips comments, nested rules and the ; or } inside quotes and url(...).
-function ruleDeclarations(css, line) {
+function ruleDeclarations(source, line) {
+  const css = blankComments(source);
   let i = css.split('\n').slice(0, line - 1).join('\n').length + (line > 1 ? 1 : 0);
   i = css.indexOf('{', i);
   if (i < 0) return [];
@@ -125,7 +171,7 @@ function ruleDeclarations(css, line) {
     const raw = css.slice(start, end);
     const colon = raw.indexOf(':');
     if (depth === 1 && colon > 0) {
-      const prop = raw.slice(0, colon).replace(/\/\*[\s\S]*?\*\//g, '').trim();
+      const prop = raw.slice(0, colon).trim();
       const valueRaw = raw.slice(colon + 1);
       const value = valueRaw.trim();
       if (prop && value && !/[{}]/.test(prop)) decls.push({ prop, value, ...at(start + colon + 1 + valueRaw.indexOf(value)), length: value.length });
@@ -135,9 +181,6 @@ function ruleDeclarations(css, line) {
     const c = css[i];
     if (quote) {
       if (c === quote && css[i - 1] !== '\\') quote = null;
-    } else if (c === '/' && css[i + 1] === '*') {
-      const end = css.indexOf('*/', i + 2);
-      i = end < 0 ? css.length : end + 1;
     } else if (c === '"' || c === "'") quote = c;
     else if (c === '(') parens++;
     else if (c === ')') parens--;
