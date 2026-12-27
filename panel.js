@@ -484,7 +484,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
       const later = groups.flatMap((g) => (g.classes && g.later) || []);
       if (later.length) parts.push(make('p', 'wide', `${later.join(', ')} isn't in the page's CSS yet, so it shows after saving.`));
       parts.push(
-        make('p', group ? 'wide' : '', group ? `Changes all ${n} on this page ${group.classes ? 'made by this line' : `that use ${group.selector}`}.` : `${tries.size === 1 ? '1 change' : `${tries.size} changes`}, not saved`),
+        make('p', 'wide', group ? `Changes all ${n} on this page ${group.classes ? 'made by this line' : `that use ${group.selector}`}.` : `${tries.size === 1 ? '1 change' : `${tries.size} changes`}, not saved. Send passes ${tries.size === 1 ? 'it' : 'them'} to Claude.`),
         button('Discard', discard),
         group && button('Only this one', onlyThis),
         button(`${group ? `Save for all ${n}` : 'Save'} ↵`, saveStyles, 'go'),
@@ -643,8 +643,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     const text = (t) => (t.prop ? `${t.prop}: ${t.value}` : t.value.trim());
     if (!own) {
       const typed = root.getElementById('note-text').value.trim();
-      const list = mine.map(([, t]) => `${t.prop ? `${t.group.classes ? '' : `${t.prop} `}${t.old} → ${t.value}` : text(t)} (now in ${t.group.classes ? '' : `${t.group.selector}, `}${t.group.where})`).join('; ');
-      send(`${typed ? `${typed}. ` : ''}Change this element only, not the others that share its style: ${list}`);
+      send(`${typed ? `${typed}. ` : ''}Change this element only, not the others that share its style.`);
       return;
     }
     const rest = [...tries].filter(([, t]) => t.group.live.same.length === 1).map(([spot, t]) => ({ spot, value: t.value }));
@@ -822,10 +821,14 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     moved();
   };
 
+  const typedWords = () => editing.places.map((p, i) => ({ spot: p.spot, value: editing.values[i] })).filter((e, i) => e.value !== editing.places[i].value);
+  // What was tried and not saved, to send along with a note.
+  const changes = () => (editing?.places.length ? typedWords() : [...tries].map(([spot, t]) => ({ spot, value: t.value })));
+
   async function save() {
     if (!editing?.places.length || saving) return;
     const now = editing;
-    const edits = now.places.map((p, i) => ({ spot: p.spot, value: now.values[i] })).filter((e, i) => e.value !== now.places[i].value);
+    const edits = typedWords();
     if (!edits.length) return cancel();
     saving = true;
     let answer;
@@ -924,7 +927,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     return false;
   }
 
-  return { open, edit, close, key, follow: () => {
+  return { open, edit, changes, close, key, follow: () => {
     placeOver();
     outline();
   }, editing: () => !!editing };

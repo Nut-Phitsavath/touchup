@@ -187,7 +187,7 @@ test('a click mentions the translation line only when one key and one language f
 });
 
 const claudeTab = { label: 'Claude Code', input: { viewType: 'mainThreadWebview-claudeVSCodePanel' } };
-const sendNote = async (note, picks, focusClaude) => {
+const sendNote = async (note, picks, focusClaude, changes) => {
   groups.splice(0, 9, { viewColumn: 1, tabs: [], activeTab: undefined });
   [mentioned, messages, clipboard] = [[], [], 'mine'];
   const pasted = [];
@@ -195,7 +195,7 @@ const sendNote = async (note, picks, focusClaude) => {
     if (name === 'claude-vscode.focus' && focusClaude) groups[0].activeTab = claudeTab;
     if (name === 'editor.action.clipboardPasteAction') pasted.push(clipboard);
   };
-  const result = await run('pick', { note, picks });
+  const result = await run('pick', { note, picks, changes });
   executed = () => {};
   return { pasted, result };
 };
@@ -419,4 +419,16 @@ test('a class with a space or a quote in it is refused', async () => {
   const [first] = await classesOf('h-12 px-4');
   for (const bad of ['a b', "a'b", '', 'a{b}']) await assert.rejects(saveAll([first.classes[0].spot, bad]), undefined, bad);
   assert.equal(disk(tagged), TAGGED);
+});
+
+test('values tried on the page go along with the note, or on their own, and are not written', async () => {
+  const [pay] = await groupsOf(['.pay', 0, 2]);
+  const [first] = await classesOf('h-12 px-4');
+  const { places } = await wordsOf(translated(1, 'ຍົກເລີກ'));
+  const changes = [{ spot: pay.decls[0].spot, value: 'red' }, { spot: pay.add, value: 'gap: 4px' }, { spot: first.classes[0].spot, value: 'h-14' }, { spot: first.add, value: 'gap-2' }, { spot: places[0].spot, value: 'ປິດ' }, { spot: 's999999', value: 'x' }];
+  const all = 'Tried on the page, not saved: color #FFF → red (shop.css:2); new line gap: 4px (shop.css:3); h-12 → h-14 (Tagged.jsx:3); new class gap-2 (Tagged.jsx:3); "ຍົກເລີກ" → "ປິດ" (translations.js:3)';
+  assert.deepEqual((await sendNote('Too pale', [pick], true, changes)).pasted, [` Too pale. ${all}`]);
+  assert.deepEqual((await sendNote('Why?', [pick], true, changes.slice(5))).pasted, [' Why?']);
+  assert.deepEqual((await sendNote('', [pick], true, changes)).pasted, [` ${all}`]);
+  assert.equal(disk(sheet), SHEET);
 });

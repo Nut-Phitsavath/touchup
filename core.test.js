@@ -267,6 +267,11 @@ test('parsePicks takes a note and up to ten picks', () => {
   assert.equal(r.picks.length, 10);
   assert.equal(r.picks[0].classes, 'h-12 px-4');
   assert.equal(parsePicks({ picks: [one] }).note, '');
+  assert.deepEqual(parsePicks({ picks: [one] }).changes, []);
+  const changes = [{ spot: 's1', value: ' a\n b ', file: '/x' }, { spot: '/etc/passwd', value: 'x' }, { spot: 's2' }, null];
+  assert.deepEqual(parsePicks({ picks: [one], changes }).changes, [{ spot: 's1', value: 'a b' }]);
+  assert.equal(parsePicks({ picks: [one], changes: Array(50).fill(changes[0]) }).changes.length, 40);
+  assert.deepEqual(parsePicks({ picks: [one], changes: 'x' }).changes, []);
   for (const bad of [null, {}, { picks: [] }, { picks: 'x' }, { picks: [{}] }]) assert.throws(() => parsePicks(bad));
 });
 

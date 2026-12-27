@@ -353,7 +353,22 @@ async function addNote(note) {
   await vscode.env.clipboard.writeText(before);
 }
 
-async function mention({ note, picks }) {
+// The values tried on the page, as Claude gets to read them.
+function triedText(changes) {
+  const parts = changes.map(({ spot, value }) => ({ ...spots.get(spot), value })).filter((s) => s.file && s.kind !== 'place').map((s) => {
+    const change = `${s.old} → ${s.value}`;
+    const what = s.kind === 'css' ? `${s.prop} ${change}`
+      : s.kind === 'add' ? `new line ${s.value}`
+      : s.kind === 'class' ? (s.old ? change : `new class ${s.value}`)
+      : `"${s.old.replace(/\s+/g, ' ')}" → "${s.value}"`;
+    return `${what} (${relative(s.file)}:${s.line})`;
+  });
+  return parts.length ? `Tried on the page, not saved: ${parts.join('; ')}` : '';
+}
+
+async function mention({ note: typed, picks, changes = [] }) {
+  const tried = triedText(changes);
+  const note = typed && tried ? `${typed}${/[.!?:;,]$/.test(typed) ? '' : '.'} ${tried}` : typed || tried;
   const perPick = [];
   for (const pick of picks) perPick.push(await mentionsFor(pick));
   const label = (m) => vscode.workspace.asRelativePath(m.file) + (m.line ? `:${m.line}` : '');
@@ -446,9 +461,10 @@ const spots = new Map();
 let lastSpot = 0;
 
 // before: what stands in front of the value, so the same "0" further down after an edit isn't taken for it.
-function offer({ file, source, offset, length = 0, kind, quote, around }) {
+// prop: the CSS property it is the value of.
+function offer({ file, source, offset, length = 0, kind, quote, around, prop }) {
   const id = `s${++lastSpot}`;
-  spots.set(id, { file, offset, old: source.slice(offset, offset + length), before: source.slice(Math.max(0, offset - 30), offset), kind, quote, around });
+  spots.set(id, { file, offset, old: source.slice(offset, offset + length), before: source.slice(Math.max(0, offset - 30), offset), kind, quote, around, prop, line: source.slice(0, offset).split('\n').length });
   if (spots.size > 2000) spots.delete(spots.keys().next().value);
   return id;
 }
@@ -527,7 +543,7 @@ async function findStyles({ cascade }) {
       // The same selector can come again, as inside @media. Which one this is, is only certain when page and file have equally many.
       const certain = lines.length === r.total && r.nth < lines.length;
       const line = certain ? lines[r.nth] : lines[0];
-      const spot = (d) => offer({ file, source, offset: offsetOf(source, d.line, d.column), length: d.length, kind: 'css' });
+      const spot = (d) => offer({ file, source, offset: offsetOf(source, d.line, d.column), length: d.length, kind: 'css', prop: d.prop });
       const { offset, text } = addDeclaration(source, line, '\0');
       return {
         rule,

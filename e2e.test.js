@@ -142,11 +142,13 @@ async function harness(t, devPort) {
     picks.length = 0;
     sent.length = 0;
     asked.length = 0;
-    if (fresh) await evaluate('sessionStorage.clear()').catch(() => {});
+    // Cleared as each new page starts: a cold Vite can still reload the old one, which would mark the visit as begun again.
+    const { identifier } = fresh ? await cdp('Page.addScriptToEvaluateOnNewDocument', { source: 'try { sessionStorage.clear(); } catch {}' }) : {};
     await cdp('Page.navigate', { url: pageUrl });
     await until(() => ui('true'), 'the picker to load');
     // Server-rendered HTML (Next) shows before React hydrates it, and the picker needs React's data on the element.
     await until(() => evaluate("(() => { const c = document.querySelector('.card'); return !!c && Object.keys(c).some((k) => k.startsWith('__reactFiber$')); })()"), 'React to render', 20000);
+    if (identifier) await cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier });
   };
   // Scrolls the element into view and clicks its middle like a mouse would.
   const press = async (selector, modifiers = 0) =>
@@ -606,6 +608,19 @@ test('picking in a real browser', { skip, timeout: 120000 }, async (t) => {
     assert.equal(asked[0][1].text, 'ຍົກເລີກ');
   });
 
+  await t.test('words: typed and not saved, they go to Claude with Send', async () => {
+    answer(CANCEL);
+    await open();
+    await doubleClick(await middle('.translated-button'));
+    await typing();
+    await ui(`(r.querySelector('.field').select(), true)`);
+    await type('Stop');
+    await ui(`(r.getElementById('send').click(), true)`);
+    await nextPicks(1);
+    assert.deepEqual(sent[0].changes, [{ spot: 's1', value: 'Stop' }]);
+    await until(async () => (await text('.translated-button')) === 'ຍົກເລີກ', 'the old words');
+  });
+
   await t.test('words: Edit shows every language, and each is saved to its own place', async () => {
     answer(CANCEL);
     await open();
@@ -971,8 +986,9 @@ span.badge { font-size: 13px; color: #000; padding-left: 9px; word-spacing: 1px 
     await up();
     await press1('Only this one');
     await nextPicks(1);
-    assert.match(sent[0].note, /^Change this element only, .*gap 8px → 9px \(now in \.card, src\/index\.css:9\)$/);
-    assert.equal(await computed('.grid > .card:first-child', 'gap'), '8px');
+    assert.match(sent[0].note, /^Change this element only, not the others that share its style\.$/);
+    assert.deepEqual(sent[0].changes.map((c) => [answers.at(c.spot), c.value]), [['.card|gap|8px', '9px']]);
+    await until(async () => (await computed('.grid > .card:first-child', 'gap')) === '8px', 'the old value');
     assert.deepEqual(styleSaves(), []);
   });
 
@@ -1041,7 +1057,8 @@ span.badge { font-size: 13px; color: #000; padding-left: 9px; word-spacing: 1px 
     await ui(`(r.getElementById('note-text').focus(), true)`);
     await enter();
     await nextPicks(1);
-    assert.equal(await computed('.header', 'gap'), '24px');
+    await until(async () => (await computed('.header', 'gap')) === '24px', 'the old value');
+    assert.deepEqual(sent[0].changes.map((c) => [answers.at(c.spot), c.value]), [['.header|gap|24px', '50px']]);
   });
 
   await t.test('styles: the box stays on screen and in place while typing, on a phone, a tablet and a desktop', async (t) => {
@@ -1088,6 +1105,27 @@ span.badge { font-size: 13px; color: #000; padding-left: 9px; word-spacing: 1px 
       const [box, el] = await ui(`[r.getElementById('note'), document.querySelector('.badge')].map((e) => { const b = e.getBoundingClientRect(); return { top: b.top, bottom: b.bottom }; })`);
       assert.ok(box.bottom <= el.top || box.top >= el.bottom, `${shift} ${y} ${JSON.stringify([box, el])}`);
     }
+  });
+
+  await t.test('sending: a tried value goes with the note, and stays in the box when Claude could not be reached', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    await pickStyles('.header');
+    await into('gap');
+    await type('50px');
+    assert.match(await fixText(), /1 change, not saved\. Send passes it to Claude/);
+    fail();
+    await ui(`(r.getElementById('note-text').focus(), true)`);
+    await type('Too tight');
+    await enter();
+    await until(() => ui(`/no luck/.test(r.getElementById('toast').textContent)`), 'the error');
+    assert.equal(await computed('.header', 'gap'), '50px');
+    await enter();
+    await nextPicks(1);
+    assert.equal(sent.at(-1).note, 'Too tight');
+    assert.equal(sent.at(-1).changes[0].value, '50px');
+    await until(async () => (await computed('.header', 'gap')) === '24px', 'the old value');
   });
 
   // Changing Tailwind classes. Saving really writes the component, so React's own hot reload is part of the test.
@@ -1221,8 +1259,9 @@ span.badge { font-size: 13px; color: #000; padding-left: 9px; word-spacing: 1px 
     await up();
     await press1('Only this one');
     await nextPicks(1);
-    assert.match(sent[0].note, /^Change this element only, .*: py-2 → py-3 \(now in src\/components\/Utility\.jsx:7\)$/);
-    assert.deepEqual(await each('padding-top'), thrice('8px'));
+    assert.match(sent[0].note, /^Change this element only, not the others that share its style\.$/);
+    assert.deepEqual(sent[0].changes.map((c) => [answers.at(c.spot), c.value]), [['py-2', 'py-3']]);
+    await until(async () => (await each('padding-top'))[0] === '8px', 'the old value');
     assert.deepEqual(saves(), []);
   });
 

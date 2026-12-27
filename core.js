@@ -52,10 +52,12 @@ function parsePick(raw) {
   };
 }
 
-// What a click sends: the marked elements and what the user typed about them.
+// What a click sends: the marked elements, what the user typed about them, and the values tried in the box.
 function parsePicks(raw) {
   if (!Array.isArray(raw?.picks) || !raw.picks.length) throw new Error('invalid pick');
-  return { note: oneLine(raw.note, 1000), picks: raw.picks.slice(0, 10).map(parsePick) };
+  // A change that makes no sense is left out: the note is worth sending without it.
+  const changes = (Array.isArray(raw.changes) ? raw.changes : []).filter((c) => /^s\d+$/.test(c?.spot) && typeof c.value === 'string').slice(0, 40);
+  return { note: oneLine(raw.note, 1000), changes: changes.map((c) => ({ spot: c.spot, value: oneLine(c.value, 200) })), picks: raw.picks.slice(0, 10).map(parsePick) };
 }
 
 // What the box saves: new values for places the extension gave out itself. A page never names a file.

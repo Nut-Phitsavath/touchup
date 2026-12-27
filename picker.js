@@ -520,7 +520,7 @@
     setPicking(false);
     say(`Sending ${names} to Claude`);
     try {
-      const { missed } = await post('pick', { note: noteText.value, picks: marked.map((m) => m.pick) });
+      const { missed } = await post('pick', { note: noteText.value, changes: panel.changes(), picks: marked.map((m) => m.pick) });
       marked = [];
       showMarks();
       say(missed ? `Mentioned in Claude, but ${missed} of ${names} could not be found in the code` : `Mentioned in Claude: ${names}`);
