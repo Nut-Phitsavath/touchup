@@ -3,6 +3,7 @@ import { SignupForm } from './components/SignupForm'
 import { MemoTag, RefTag } from './components/RefTag'
 import { ShadowWidget } from './components/ShadowWidget'
 import { Translated } from './components/Translated'
+import { UtilityList } from './components/Utility'
 
 const checks = [
   'Click Element to Claude in the status bar. This page opens on port 7473.',
@@ -65,6 +66,10 @@ export default function App() {
             <p><RefTag label="With a ref" /> <MemoTag label="Memoized" /></p>
             <Translated />
           </div>
+        </section>
+        <section>
+          <h2>Tailwind classes</h2>
+          <UtilityList />
         </section>
       </main>
       <footer className="footer">Fixed footer: the Pick button must not hide it completely.</footer>

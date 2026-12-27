@@ -64,7 +64,7 @@
   const note = $('note');
   const noteText = $('note-text');
 
-  const panel = createPanel({ root, note, post, snapshot, moved: placeMarks, cascade, send: (text) => {
+  const panel = createPanel({ root, note, post, snapshot, moved: placeMarks, cascade, classes: { read: classRules, has: hasClass, same: fromSameCode, colours: classColours }, send: (text) => {
     noteText.value = text;
     sendMarked();
   } });
@@ -214,8 +214,12 @@
         if (rule.selectorText) {
           const own = splitList(rule.selectorText);
           const list = at.parents ? at.parents.flatMap((p) => own.map((s) => (s.includes('&') ? s.replaceAll('&', p) : `${p} ${s}`))) : own;
-          found.push({ ...at, rule, list, selector: at.parents ? list.join(', ') : rule.selectorText, order: found.length });
-          if (rule.cssRules?.length) walk(rule.cssRules, { ...at, parents: list });
+          const top = at.top || rule;
+          found.push({ ...at, top, rule, list, selector: at.parents ? list.join(', ') : rule.selectorText, order: found.length });
+          if (rule.cssRules?.length) walk(rule.cssRules, { ...at, top, parents: list });
+        } else if (kind === 'CSSNestedDeclarations') {
+          // Declarations inside a nested @media, or after a nested rule. They count, but no rule in a file has this selector to itself.
+          if (at.parents) found.push({ ...at, rule, list: at.parents, selector: at.parents.join(', '), order: found.length, loose: true });
         } else if (kind === 'CSSLayerStatementRule') rule.nameList.forEach((name) => inLayer(at.layer, name));
         else if (kind === 'CSSImportRule') {
           const layer = rule.layerName == null ? at.layer : inLayer(at.layer, rule.layerName || `anonymous${layers.length}`);
@@ -255,7 +259,7 @@
     const own = [...el.classList].map((c) => `.${CSS.escape(c)}`).concat(el.id ? [`#${CSS.escape(el.id)}`] : []);
     const direct = (selector) => selector.split(',').some((s) => s.trim().split(/[\s>+~]+/).pop().split(/(?=[.#:[])/).some((t) => own.includes(t)));
     return everyRule(el.getRootNode())
-      .rules.filter((r) => r.file && r.active && applies(el, r.selector))
+      .rules.filter((r) => r.file && r.active && !r.loose && applies(el, r.selector))
       .map((r) => ({ file: r.file, selector: r.selector, direct: direct(r.selector) }))
       .reverse()
       .sort((a, b) => b.direct - a.direct)
@@ -268,6 +272,20 @@
   // wins: the properties (longhands) this rule decides. nth of total: which one it is of the rules with this selector in its file.
   // same: the elements on the page that the rule styles.
   function cascade(el) {
+    const { matching, rules } = ranked(el);
+    return matching
+      .filter((r) => r.file && r.wins.size && !r.loose)
+      .slice(0, 40)
+      .map((r) => {
+        const anywhere = r.selector.replace(new RegExp(HOVER, 'g'), ':is(*)');
+        const twins = rules.filter((o) => o.file === r.file && o.selector === r.selector && !o.loose);
+        return { file: r.file, selector: r.selector, nth: twins.indexOf(r), total: twins.length, rule: r.rule, wins: r.wins, same: applies(el, anywhere) ? [...el.getRootNode().querySelectorAll(anywhere)] : [el] };
+      });
+  }
+
+  const HOVER = /(?<!\\):hover\b/;
+  // Every rule that applies to the element, strongest first, with the properties it decides in `wins`.
+  function ranked(el) {
     const root = el.getRootNode();
     const { rules, layers } = everyRule(root);
     // Later layers win over earlier ones, and styles outside the layers of their level win over those inside.
@@ -281,7 +299,11 @@
       return 0;
     };
     const bySpecificity = (a, b) => a.weight[0] - b.weight[0] || a.weight[1] - b.weight[1] || a.weight[2] - b.weight[2];
-    const matching = rules.filter((r) => r.active && r.sure && applies(el, r.selector));
+    const all = rules.filter((r) => r.active && r.sure && applies(el, r.selector));
+    // The mouse is on the element when it is clicked, but the box is about how it looks without. Those rules come last, on their own.
+    const matching = all.filter((r) => r.list.some((s) => !HOVER.test(s) && applies(el, s)));
+    const hovered = all.filter((r) => !matching.includes(r));
+    for (const r of hovered) r.wins = new Set(r.rule.style);
     for (const r of matching) r.weight = r.list.filter((s) => applies(el, s)).map(specificity).sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]).at(-1) || [0, 0, 0];
     matching.sort((a, b) => byLayer(a, b) || bySpecificity(a, b) || a.order - b.order);
     const best = new Map();
@@ -297,14 +319,47 @@
     }
     for (const prop of el.style || []) if (!best.get(prop)?.important || el.style.getPropertyPriority(prop)) best.delete(prop);
     for (const [prop, { r }] of best) r.wins.add(prop);
-    return matching
-      .reverse()
-      .filter((r) => r.file && r.wins.size)
-      .slice(0, 40)
-      .map((r) => {
-        const twins = rules.filter((o) => o.file === r.file && o.selector === r.selector);
-        return { file: r.file, selector: r.selector, nth: twins.indexOf(r), total: twins.length, rule: r.rule, wins: r.wins, same: [...root.querySelectorAll(r.selector)] };
-      });
+    return { matching: [...matching.reverse(), ...hovered.reverse()], rules };
+  }
+
+  // The classes of the element that decide something about it: class -> { top: its rule, layer, wins }. Not those for a state, as in "hover:".
+  function classRules(el) {
+    const found = new Map();
+    const { matching } = ranked(el);
+    for (const name of el.classList) {
+      const own = matching.filter((r) => r.selector === `.${CSS.escape(name)}`);
+      if (own.length) found.set(name, { top: own[0].top || own[0].rule, layer: own[0].layer, wins: new Set(own.flatMap((r) => [...r.wins])) });
+    }
+    return found;
+  }
+  // Whether the page has CSS for a class.
+  function hasClass(el, name) {
+    const start = `.${CSS.escape(name)}`;
+    return everyRule(el.getRootNode()).rules.some((r) => r.list.some((s) => s.includes(start) && !/^[\w\\-]/.test(s.slice(s.indexOf(start) + start.length))));
+  }
+  // The named colours the page has for classes: Tailwind 4 keeps them as variables, 3 only has them in its classes.
+  function classColours(el) {
+    const found = new Map();
+    for (const { rule, list } of everyRule(el.getRootNode()).rules) {
+      for (const prop of rule.style) if (prop.startsWith('--color-')) found.set(prop.slice(8), rule.style.getPropertyValue(prop));
+      const name = /^\.(?:bg|text|border)-([a-z]+-\d{2,3}|white|black)$/.exec(list[0])?.[1];
+      const colour = rule.style.backgroundColor || rule.style.color || rule.style.borderColor;
+      // Tailwind 3 leaves the opacity to a variable of the class.
+      if (name && colour && !found.has(name)) found.set(name, colour.replace(/var\(--tw-[\w-]*opacity[^)]*\)/, '1'));
+    }
+    return [...found].map(([name, css]) => ({ name, css })).slice(0, 60);
+  }
+
+  // The elements made by the same line of code: its own JSX, or where its component is used when `owner` says which one passed the class.
+  function fromSameCode(el, owner) {
+    // The message, React's own frame, and the line that made the element. What called that can differ.
+    const line = (stack) => (stack || '').split('\n').slice(0, 3).join('\n');
+    const codeOf = (e) => {
+      const info = frameworkInfo(e, '');
+      return (info.source || line(info.stack)) + (owner === undefined ? '' : `\n${line(info.owners[owner]?.stack)}`);
+    };
+    const code = codeOf(el);
+    return [...el.getRootNode().querySelectorAll(el.localName)].filter((e) => e === el || (code ? codeOf(e) === code : e.getAttribute('class') === el.getAttribute('class')));
   }
 
   // The text of an element with nothing but icons beside it, short enough to be a literal in the source ("New", "Add to cart").

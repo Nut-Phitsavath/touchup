@@ -1,6 +1,6 @@
 // The part of the box that changes the page's words and styles. Runs inside your dev page, joined with picker.js by pickerSource.js.
 const PANEL_CSS = `
-  #fix { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: #5f6368 transparent; }
+  #fix { flex: 1; min-height: 0; margin-right: -8px; padding-right: 8px; overflow: auto; scrollbar-width: thin; scrollbar-color: #5f6368 transparent; }
   #fix:not(:empty) { margin-top: 8px; padding-top: 6px; border-top: 1px solid #3c4043; }
   #fix p { margin: 0; color: #bdc1c6; font: 13px/1.5 system-ui, sans-serif; overflow-wrap: anywhere; }
   #fix p.bad { color: #f6aea9; }
@@ -30,6 +30,10 @@ const PANEL_CSS = `
   #fix input.swatch { cursor: pointer; }
   #fix .swatch::-webkit-color-swatch-wrapper { padding: 0; }
   #fix .swatch::-webkit-color-swatch { border: 0; border-radius: 0; }
+  #fix .is { flex: none; max-width: 45%; overflow: hidden; color: #9aa0a6; text-overflow: ellipsis; white-space: nowrap; }
+  #fix .plain-row { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 0 4px 6px; }
+  #note #fix .plain { min-height: 24px; padding: 0 5px; color: #bdc1c6; }
+  #note #fix .plain:hover { border-color: #9aa0a6; color: #fff; }
   #fix .add { width: 100%; height: 28px; margin-top: 2px; padding: 0 6px; border: 1px dashed #5f6368; border-radius: 3px; background: none; color: #fff; }
   #fix .add::placeholder { color: #9aa0a6; opacity: 1; }
   #fix .colours { display: flex; flex-basis: 100%; gap: 5px; overflow-x: auto; padding: 3px; scrollbar-width: none; }
@@ -57,9 +61,9 @@ const PANEL_CSS = `
   }
 `;
 
-// note: the box. post(route, body), snapshot(el, text), cascade(el): the picker's own. send(text): to Claude, as if typed in the note.
+// note: the box. post(route, body), snapshot(el, text), cascade(el), classes: the picker's own. send(text): to Claude, as if typed in the note.
 // moved(hold): the box changed size; hold keeps it where it is.
-function createPanel({ root, note, post, snapshot, cascade, send, moved }) {
+function createPanel({ root, note, post, snapshot, cascade, classes, send, moved }) {
   const style = document.createElement('style');
   style.textContent = PANEL_CSS;
   const fix = document.createElement('div');
@@ -139,7 +143,9 @@ function createPanel({ root, note, post, snapshot, cascade, send, moved }) {
     const answer = await post('inspect', { ...asked, cascade: rules.map(({ file, selector, nth, total }) => ({ file, selector, nth, total })) });
     if (mine !== turn) return undefined;
     unpaint();
+    const strings = (answer.classes || []).map(classGroup);
     groups = (answer.groups || []).map((g) => ({ ...g, live: rules[g.rule] })).map((g) => ({ ...g, decls: inForce(g) })).filter((g) => g.decls.length);
+    groups.unshift(...strings);
     return answer.words;
   }
 
@@ -184,10 +190,81 @@ function createPanel({ root, note, post, snapshot, cascade, send, moved }) {
   };
   const plain = (value) => value.replace(/\s*!\s*important\s*$/i, '');
 
+  // ---- Tailwind classes: rows of a group whose `classes` is true ----
+
+  // Makes a group of one class string in the code. The rows are the classes with a size or a colour that decide something.
+  function classGroup({ owner, where, at, add, classes: names }, nth) {
+    const css = classes.read(el);
+    const colours = classes.colours(el);
+    const decls = names.map(({ value, spot }) => {
+      const found = css.get(value);
+      const body = found && bodyOf(found.top);
+      const wins = found ? [...found.wins].filter((p) => !p.startsWith('--')) : [];
+      const colour = wins.find((p) => /color$|^(?:fill|stroke)$/.test(p));
+      // Not border-style: var(--tw-border-style), which Tailwind puts before what border-2 is about.
+      const prop = (/(?:^|[{;])\s*(?!--)([a-z-]+)\s*:(?!\s*var\(--tw-)/.exec(body) || /(?:^|[{;])\s*(?!--)([a-z-]+)\s*:/.exec(body))?.[1] || 'class';
+      return { spot, value, prop, body, layer: found?.layer, main: wins[0], colour, plain: !wins.length || !(colour || /\[/.test(value) || stepClass(value, 1) !== stepClass(value, -1)) };
+    });
+    return { classes: true, selector: `classes ${nth}`, where, at, add, decls, colours, live: { nth, same: classes.same(el, owner) } };
+  }
+  const bodyOf = (rule) => rule.cssText.slice(rule.cssText.indexOf('{') + 1, rule.cssText.lastIndexOf('}')).trim();
+  const colourPart = /^((?:.*:)?(?:bg|text|border(?:-[trblxyse])?|ring|fill|stroke|outline|divide|from|via|to|accent|caret|decoration|shadow|placeholder)-)(.+?)(\/[^/]+)?$/;
+
+  // Tailwind makes the CSS of a new class once it is in the code. Until then this stands in for it, made from the class it replaces.
+  let made = null;
+  // Whether the page can show the class now.
+  function canShow({ decl, value }) {
+    if (classes.has(el, value)) return true;
+    const body = decl?.body && retune(decl.body, decl.value, value);
+    if (!body) return false;
+    const now = getComputedStyle(el);
+    if ([...body.matchAll(/var\((--[\w-]+)\)/g)].some((m) => !now.getPropertyValue(m[1]).trim())) return false;
+    const home = el.getRootNode();
+    if (!made) {
+      made = make('style');
+      (home.head || home).append(made);
+    }
+    const rule = `.${CSS.escape(value)} { ${body} }`;
+    made.append(decl.layer.length && !decl.layer.some((l) => l.startsWith('anonymous')) ? `@layer ${decl.layer.join('.')} { ${rule} }\n` : `${rule}\n`);
+    return true;
+  }
+  // A transition on the element would show every step late, and its old value beside the class.
+  const settle = (e) => e.getAnimations().forEach((a) => a instanceof CSSTransition && a.finish());
+  const oneClass = (value) => /^[^\s"'`{}<>\\]+$/.test(value);
+  // The class strings the page had, by element. What React has written since is left alone.
+  function takeOff(group) {
+    for (const [e, { from, to }] of group.worn || []) {
+      if (e.getAttribute('class') !== to) continue;
+      e.setAttribute('class', from);
+      settle(e);
+    }
+    group.worn = undefined;
+  }
+  function putOn(group, mine) {
+    takeOff(group);
+    const wanted = mine.filter((t) => oneClass(t.value));
+    group.later = wanted.filter((t) => !canShow(t)).map((t) => t.value);
+    if (!wanted.length) return;
+    group.worn = new Map();
+    for (const e of group.live.same) {
+      const from = e.getAttribute('class') || '';
+      const names = from.split(/\s+/).filter(Boolean).map((n) => wanted.find((t) => t.old === n)?.value ?? n);
+      const to = [...names, ...wanted.filter((t) => !t.prop).map((t) => t.value)].join(' ');
+      if (to === from) continue;
+      e.setAttribute('class', to);
+      settle(e);
+      group.worn.set(e, { from, to });
+    }
+  }
+
   // Shows the tried values in the page's own rules, so everything that shares a rule changes along.
   function paint() {
     for (const group of groups) {
       const mine = [...tries.values()].filter((t) => t.group === group);
+      if (group.classes) {
+        if (mine.length || group.worn) putOn(group, mine);
+        continue;
+      }
       if (!mine.length && group.before === undefined) continue;
       const rule = liveRule(group);
       if (!rule) continue;
@@ -201,6 +278,10 @@ function createPanel({ root, note, post, snapshot, cascade, send, moved }) {
   }
   function unpaint() {
     for (const group of groups) {
+      if (group.classes) {
+        takeOff(group);
+        continue;
+      }
       if (group.before !== undefined && isCurrent(group.live.rule)) group.live.rule.style.cssText = group.before;
       group.before = undefined;
     }
@@ -225,7 +306,7 @@ function createPanel({ root, note, post, snapshot, cascade, send, moved }) {
   function setTry(group, decl, value) {
     const spot = spotOf(group, decl);
     if (decl ? value === decl.value : !value.trim()) tries.delete(spot);
-    else tries.set(spot, { group, prop: decl?.prop, old: decl?.value, value });
+    else tries.set(spot, { group, decl, prop: decl?.prop, old: decl?.value, value: group.classes ? value.trim() : value });
     told = null;
     paint();
     drawEnd();
@@ -248,7 +329,20 @@ function createPanel({ root, note, post, snapshot, cascade, send, moved }) {
     input.autocomplete = 'off';
     input.spellcheck = false;
     let swatch = null;
+    // What a class comes down to on the element.
+    const is = group.classes && !decl.colour && decl.main ? make('span', 'is') : null;
     const show = () => {
+      if (group.classes) {
+        const now = getComputedStyle(el);
+        if (is) is.textContent = now.getPropertyValue(decl.main);
+        if (decl.colour) {
+          if (!swatch) values.prepend((swatch = make('span', 'swatch')));
+          swatch.style.background = now.getPropertyValue(decl.colour);
+        }
+        line.classList.toggle('tried', input.value !== decl.value);
+        line.classList.remove('bad-value');
+        return;
+      }
       const colour = isColour(input.value);
       if (colour && !swatch) {
         swatch = make(isHex(input.value) ? 'input' : 'span', 'swatch');
@@ -269,10 +363,14 @@ function createPanel({ root, note, post, snapshot, cascade, send, moved }) {
     };
     const change = (value) => {
       if (input.value !== value) input.value = value;
-      show();
       setTry(group, decl, value);
+      show();
     };
     const step = (by) => {
+      if (group.classes) {
+        change(stepClass(input.value, by));
+        return;
+      }
       const next = stepNumber(input.value, input.selectionStart ?? 0, by);
       if (!next) return;
       change(next.value);
@@ -285,11 +383,12 @@ function createPanel({ root, note, post, snapshot, cascade, send, moved }) {
       drawEnd();
       outline();
     });
+    input.measure = show;
     input.stepBy = step;
     input.dataset.spot = decl.spot;
-    values.append(input);
+    values.append(input, is || '');
     // Fingers have no arrow keys.
-    if (stepNumber(decl.value, 0, 1)) {
+    if (group.classes ? !decl.plain && stepClass(decl.value, 1) !== stepClass(decl.value, -1) : stepNumber(decl.value, 0, 1)) {
       for (const [sign, by, name] of [['−', -1, 'Less'], ['+', 1, 'More']]) {
         const b = button(sign, () => step(by), 'step');
         b.setAttribute('aria-label', `${name} ${decl.prop}`);
@@ -302,22 +401,38 @@ function createPanel({ root, note, post, snapshot, cascade, send, moved }) {
 
   function groupParts(group) {
     const head = make('div', 'rule');
-    const name = make('span', 'name', group.selector);
-    name.title = group.selector;
+    const name = make('span', 'name', group.classes ? 'Classes' : group.selector);
+    name.title = name.textContent;
     head.append(name);
     if (group.live.same.length > 1) head.append(make('span', 'many', `${group.live.same.length} on this page`));
     const link = button(group.where, () => post('goto', { spot: group.at }).catch((err) => tell(err.message, true)), 'link');
     link.title = `Open ${group.where}`;
     head.append(link);
-    const parts = [head, ...group.decls.map((d) => declLine(group, d))];
+    const parts = [head, ...group.decls.filter((d) => !d.plain).map((d) => declLine(group, d))];
+    const others = group.decls.filter((d) => d.plain);
+    if (others.length) {
+      const list = make('div', 'plain-row');
+      list.append(...others.map((d) => {
+        const b = button(d.value, () => {
+          const line = declLine(group, d);
+          b.remove();
+          list.before(line);
+          if (!list.children.length) list.remove();
+          line.querySelector('.value').focus({ preventScroll: true });
+        }, 'plain');
+        b.title = `Change ${d.value}`;
+        return b;
+      }));
+      parts.push(list);
+    }
     if (!group.add) {
       if (group.decls.some((d) => !d.spot)) parts.push(make('p', '', 'This selector is in the file more than once, so change it there.'));
       return parts;
     }
     const add = make('input', 'add');
     add.dataset.spot = group.add;
-    add.placeholder = 'Add property: value';
-    add.setAttribute('aria-label', `Add a property to ${group.selector}`);
+    add.placeholder = group.classes ? 'Add a class' : 'Add property: value';
+    add.setAttribute('aria-label', group.classes ? `Add a class in ${group.where}` : `Add a property to ${group.selector}`);
     add.autocomplete = 'off';
     add.spellcheck = false;
     add.addEventListener('input', () => {
@@ -340,17 +455,18 @@ function createPanel({ root, note, post, snapshot, cascade, send, moved }) {
     drawEnd();
   };
   function colourStrip() {
-    if (!row?.decl || !row.group.colours.length || !isColour(row.input.value)) return null;
+    if (!row?.decl || !row.group.colours.length || !(row.group.classes ? row.decl.colour && colourPart.test(row.input.value) : isColour(row.input.value))) return null;
     const { change, input } = row;
     const strip = make('div', 'colours');
     strip.append(...row.group.colours.map((c) => {
+      const name = c.name || c;
       const b = button('', () => {
-        change(c);
+        change(c.name ? input.value.replace(colourPart, (_, start, old, opacity = '') => `${start}${name}${opacity}`) : c);
         input.focus({ preventScroll: true });
       });
-      b.title = c;
-      b.setAttribute('aria-label', c);
-      b.style.background = c;
+      b.title = name;
+      b.setAttribute('aria-label', name);
+      b.style.background = c.css || c;
       return b;
     }));
     return strip;
@@ -365,8 +481,10 @@ function createPanel({ root, note, post, snapshot, cascade, send, moved }) {
     else if (tries.size) {
       const group = sharedTry();
       const n = group?.live.same.length;
+      const later = groups.flatMap((g) => (g.classes && g.later) || []);
+      if (later.length) parts.push(make('p', 'wide', `${later.join(', ')} isn't in the page's CSS yet, so it shows after saving.`));
       parts.push(
-        make('p', group ? 'wide' : '', group ? `Changes all ${n} on this page that use ${group.selector}.` : `${tries.size === 1 ? '1 change' : `${tries.size} changes`}, not saved`),
+        make('p', group ? 'wide' : '', group ? `Changes all ${n} on this page ${group.classes ? 'made by this line' : `that use ${group.selector}`}.` : `${tries.size === 1 ? '1 change' : `${tries.size} changes`}, not saved`),
         button('Discard', discard),
         group && button('Only this one', onlyThis),
         button(`${group ? `Save for all ${n}` : 'Save'} ↵`, saveStyles, 'go'),
@@ -405,11 +523,13 @@ function createPanel({ root, note, post, snapshot, cascade, send, moved }) {
   // A value the browser can't read is a typing mistake nearly every time.
   function unreadable() {
     for (const [spot, t] of tries) {
+      if (t.group.classes && oneClass(t.value)) continue;
       const d = t.prop ? t : split(t.value);
       const known = d && (d.prop.startsWith('--') || /\b(?:var|env)\(/.test(d.value) || CSS.supports(d.prop, plain(d.value)));
       if (known) continue;
       const input = fix.querySelector(`[data-spot="${spot}"]`);
       (input.closest('.decl') || input).classList.add('bad-value');
+      if (t.group.classes) return 'Write one class, without spaces or quotes.';
       return d ? `The browser can't read "${d.value}" as a value for ${d.prop}.` : 'Write it as property: value.';
     }
     return null;
@@ -443,10 +563,14 @@ function createPanel({ root, note, post, snapshot, cascade, send, moved }) {
       return;
     }
     // What is shown now is what the file says, until hot reload brings the same.
-    const shown = groups.filter((g) => g.before !== undefined).map((g) => ({ rule: g.live.rule, before: g.before }));
+    const shown = groups.filter((g) => g.before !== undefined || g.worn).map((g) => {
+      const { live: { rule }, before, worn } = g;
+      if (g.classes) return () => takeOff({ worn });
+      return () => isCurrent(rule) && (rule.style.cssText = before);
+    });
     tries.clear();
     if (answer.unsaved) unpaint();
-    else for (const g of groups) g.before = undefined;
+    else for (const g of groups) g.before = g.worn = undefined;
     const at = answer.saved.join(', ');
     await refresh(answer.unsaved ? `Changed in ${at}. That file has unsaved typing, so save it in VS Code.` : `Saved in ${at}`, () => undoStyles(answer.undo, shown));
   }
@@ -469,7 +593,7 @@ function createPanel({ root, note, post, snapshot, cascade, send, moved }) {
     try {
       const { changed } = await post('undo', { undo: id });
       if (changed) return tell(`${changed} was changed after that. Use Cmd+Z in the file.`);
-      for (const { rule, before } of shown) if (isCurrent(rule)) rule.style.cssText = before;
+      for (const putBack of shown) putBack();
       await refresh('Undone');
     } catch (err) {
       tell(err.message, true);
@@ -498,7 +622,7 @@ function createPanel({ root, note, post, snapshot, cascade, send, moved }) {
         redraw(`${t.prop || 'That rule'} is not what it was in the file any more. These are the values of now.`, true);
         return;
       }
-      tries.set(spot, { ...t, group });
+      tries.set(spot, { ...t, group, decl });
     }
     paint();
     await write([...tries].map(([spot, t]) => ({ spot, value: t.value })));
@@ -515,11 +639,11 @@ function createPanel({ root, note, post, snapshot, cascade, send, moved }) {
     const mine = [...tries].filter(([, t]) => t.group.live.same.length > 1);
     const first = Math.min(...mine.map(([, t]) => groups.indexOf(t.group)));
     // A weaker rule would lose against the shared one.
-    const own = groups.slice(0, first).find((g) => g.live.same.length === 1 && g.add);
+    const own = mine.some(([, t]) => t.group.classes) ? null : groups.slice(0, first).find((g) => !g.classes && g.live.same.length === 1 && g.add);
     const text = (t) => (t.prop ? `${t.prop}: ${t.value}` : t.value.trim());
     if (!own) {
       const typed = root.getElementById('note-text').value.trim();
-      const list = mine.map(([, t]) => `${t.prop ? `${t.prop} ${t.old} → ${t.value}` : text(t)} (now in ${t.group.selector}, ${t.group.where})`).join('; ');
+      const list = mine.map(([, t]) => `${t.prop ? `${t.group.classes ? '' : `${t.prop} `}${t.old} → ${t.value}` : text(t)} (now in ${t.group.classes ? '' : `${t.group.selector}, `}${t.group.where})`).join('; ');
       send(`${typed ? `${typed}. ` : ''}Change this element only, not the others that share its style: ${list}`);
       return;
     }
@@ -549,9 +673,16 @@ function createPanel({ root, note, post, snapshot, cascade, send, moved }) {
     draw(make('p', 'bad', err.message));
   }
 
+  // While the mouse was on the element, its colours were those of "hover:".
+  const atRest = () => {
+    settle(el);
+    for (const input of fix.querySelectorAll('.value')) input.measure();
+  };
+
   async function open(element) {
     close();
     el = element;
+    el.addEventListener('pointerleave', atRest);
     node = nodeAt(el);
     try {
       const found = await look();
@@ -746,11 +877,14 @@ function createPanel({ root, note, post, snapshot, cascade, send, moved }) {
   }
 
   function close() {
+    el?.removeEventListener('pointerleave', atRest);
     turn++;
     putBack();
     unpaint();
     tries.clear();
     groups = [];
+    made?.remove();
+    made = null;
     editing = words = el = node = null;
     outline();
     redrawn.disconnect();

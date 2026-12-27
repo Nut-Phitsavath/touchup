@@ -843,7 +843,8 @@ test('picking in a real browser', { skip, timeout: 120000 }, async (t) => {
   .badge.badge { opacity: 0.5; word-spacing: 2px !important; }
 }
 span.badge { font-size: 13px; color: #000; padding-left: 9px; word-spacing: 1px !important; }
-.grid .badge { border-radius: 4px !important; }`;
+.grid .badge { border-radius: 4px !important; }
+.badge:hover { background: #111111; }`;
     styles();
     await open();
     await evaluate(`(() => { const s = document.createElement('style'); s.dataset.viteDevId = '/x/extra.css'; s.textContent = ${JSON.stringify(extra)}; document.head.append(s); document.querySelector('.badge').outerHTML; return true; })()`);
@@ -865,6 +866,10 @@ span.badge { font-size: 13px; color: #000; padding-left: 9px; word-spacing: 1px 
     has('border-radius: 4px !important');
     not('border-radius: 99px');
     has('padding-left: 9px');
+    // The mouse is still on the element, but what counts is how it looks without it. The rule for the mouse comes last.
+    has('background: #ff6363');
+    assert.deepEqual(list.slice(-2), ['.badge:hover', 'background: #111111']);
+    assert.doesNotMatch((await fixText()).split('.badge:hover')[1], /undefined|0 on this page/);
     has('padding: 2px 8px');
     not('font-size: 12px');
     not('color: #fff');
@@ -1083,6 +1088,142 @@ span.badge { font-size: 13px; color: #000; padding-left: 9px; word-spacing: 1px 
       const [box, el] = await ui(`[r.getElementById('note'), document.querySelector('.badge')].map((e) => { const b = e.getBoundingClientRect(); return { top: b.top, bottom: b.bottom }; })`);
       assert.ok(box.bottom <= el.top || box.top >= el.bottom, `${shift} ${y} ${JSON.stringify([box, el])}`);
     }
+  });
+
+  // Changing Tailwind classes. Saving really writes the component, so React's own hot reload is part of the test.
+  const UTILITY = path.join(PLAYGROUND, 'src/components/Utility.jsx');
+  const UTILITY_ORIGINAL = fs.readFileSync(UTILITY, 'utf8');
+  const tailwind = () => {
+    const spots = [];
+    const spot = (at) => `s${spots.push(at) - 1}`;
+    const string = () => /className="(utility[^"]*)"/.exec(fs.readFileSync(UTILITY, 'utf8'))[1];
+    const undo = [];
+    Object.assign(answers, {
+      at: (id) => spots[id.slice(1)],
+      inspect: () => ({ words: null, groups: [], classes: [{ where: 'src/components/Utility.jsx:7', at: spot('at'), add: spot('+'), classes: string().split(' ').map((value) => ({ value, spot: spot(value) })) }] }),
+      save: ({ edits }) => {
+        const source = fs.readFileSync(UTILITY, 'utf8');
+        undo.push(source);
+        let names = string().split(' ');
+        for (const { spot: id, value } of edits) names = spots[id.slice(1)] === '+' ? [...names, value] : names.map((n) => (n === spots[id.slice(1)] ? value : n));
+        fs.writeFileSync(UTILITY, source.replace(string(), names.join(' ')));
+        return { saved: ['src/components/Utility.jsx:7'], unsaved: false, undo: String(undo.length - 1) };
+      },
+      undo: (body) => (fs.writeFileSync(UTILITY, undo[body.undo]), { undone: true }),
+    });
+  };
+  const forgetClasses = () => {
+    if (fs.readFileSync(UTILITY, 'utf8') !== UTILITY_ORIGINAL) fs.writeFileSync(UTILITY, UTILITY_ORIGINAL);
+    for (const kind of Object.keys(answers)) delete answers[kind];
+  };
+  const each = (prop) => evaluate(`[...document.querySelectorAll('.utility')].map((e) => getComputedStyle(e).getPropertyValue('${prop}'))`);
+  const clickless = () => cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 });
+  const thrice = (v) => [v, v, v];
+
+  await t.test('classes: a row for each class with a size or a colour that counts, and the others below', async (t) => {
+    t.after(forgetClasses);
+    tailwind();
+    await open();
+    await pickStyles('.utility');
+    assert.deepEqual(await rows(), ['Classes', 'border-width: border-2', 'min-height: min-h-[52px]', 'padding-block: py-2', 'font-size: text-lg', 'color: text-amber-100', 'background-color: bg-emerald-800', 'padding-inline: md:px-6']);
+    assert.deepEqual(await ui(`[...r.querySelectorAll('#fix .plain')].map((b) => b.textContent)`), ['utility', 'flex', 'transition-all', 'px-4', 'hover:text-emerald-700', 'hover:opacity-50']);
+    assert.match(await fixText(), /3 on this page/);
+    // Once the mouse has left, the swatch is that of the element at rest.
+    await clickless();
+    await until(async () => (await ui(`[...r.querySelectorAll('#fix .decl')].find((e) => e.firstChild.textContent === 'color').querySelector('.swatch').style.background`)) === 'rgb(254, 243, 199)', 'the swatch at rest');
+    assert.ok(await ui(`[...r.querySelectorAll('#fix .is')].every((e) => e.getBoundingClientRect().right <= r.getElementById('fix').getBoundingClientRect().right - 8)`), 'room for the scrollbar');
+    await press1('px-4');
+    assert.equal(await ui('r.activeElement.value'), 'px-4');
+  });
+
+  await t.test('classes: arrows preview the next step on every element from that line, also without CSS for it, and Escape puts it back', async (t) => {
+    t.after(forgetClasses);
+    tailwind();
+    await open();
+    await pickStyles('.utility');
+    const before = await evaluate(`document.querySelector('.utility').className`);
+    await into('padding-inline');
+    await up();
+    assert.equal(await ui('r.activeElement.value'), 'md:px-7');
+    assert.deepEqual(await each('padding-left'), thrice('28px'));
+    assert.match(await ui(`r.activeElement.parentElement.innerText`), /28px/);
+    await into('min-height');
+    await up();
+    assert.deepEqual(await each('min-height'), thrice('53px'));
+    await into('background-color');
+    await key('ArrowDown', 'ArrowDown', 40);
+    assert.deepEqual(await each('background-color'), thrice('rgb(4, 120, 87)'));
+    assert.match(await fixText(), /Changes all 3 on this page made by this line/);
+    assert.doesNotMatch(await fixText(), /after saving/);
+    await into('font-size');
+    await up();
+    assert.match(await fixText(), /text-xl isn't in the page's CSS yet, so it shows after saving/);
+    await escape();
+    assert.equal(await evaluate(`document.querySelector('.utility').className`), before);
+    assert.deepEqual(await each('padding-left'), thrice('24px'));
+    assert.deepEqual(saves(), []);
+  });
+
+  await t.test('classes: Enter saves for all, it stays after the hot reload, and Undo puts it back', async (t) => {
+    t.after(forgetClasses);
+    tailwind();
+    await open();
+    await pickStyles('.utility');
+    await into('padding-block');
+    await up();
+    await enter();
+    await until(async () => /Saved in src\/components\/Utility.jsx:7/.test(await fixText()), 'the save');
+    assert.deepEqual(styleSaves(), [[['py-2', 'py-3']]]);
+    assert.match(fs.readFileSync(UTILITY, 'utf8'), / py-3 /);
+    await new Promise((r) => setTimeout(r, 600));
+    assert.deepEqual(await each('padding-top'), thrice('12px'));
+    assert.equal(await ui('r.activeElement.value'), 'py-3');
+    await up();
+    assert.deepEqual(await each('padding-top'), thrice('16px'));
+    await escape();
+    assert.deepEqual(await each('padding-top'), thrice('12px'));
+    await up();
+    await enter();
+    await until(async () => styleSaves().length === 2 && /Saved/.test(await fixText()), 'the second save');
+    await press1('Undo');
+    await until(async () => /Undone/.test(await fixText()), 'the undo');
+    await new Promise((r) => setTimeout(r, 600));
+    assert.deepEqual(await each('padding-top'), thrice('12px'));
+  });
+
+  await t.test('classes: a colour of the project is one click away, a class can be added, and one with a space is not saved', async (t) => {
+    t.after(forgetClasses);
+    tailwind();
+    await open();
+    await pickStyles('.utility');
+    await into('background-color');
+    await ui(`(r.querySelector('#fix .colours button[title="amber-100"]').click(), true)`);
+    assert.equal(await ui('r.activeElement.value'), 'bg-amber-100');
+    assert.deepEqual(await each('background-color'), thrice('rgb(254, 243, 199)'));
+    await ui(`(r.querySelector('#fix .add').focus(), true)`);
+    await type('gap-2 x');
+    await enter();
+    await until(async () => /one class/.test(await fixText()), 'the reason');
+    assert.deepEqual(saves(), []);
+    await ui(`(r.activeElement.select(), true)`);
+    await type('gap-2');
+    await enter();
+    await until(async () => /Saved/.test(await fixText()), 'the save');
+    assert.deepEqual(styleSaves(), [[['bg-emerald-800', 'bg-amber-100'], ['+', 'gap-2']]]);
+  });
+
+  await t.test('classes: Only this one goes to Claude, since the line of code makes them all', async (t) => {
+    t.after(forgetClasses);
+    tailwind();
+    await open();
+    await pickStyles('.utility');
+    await into('padding-block');
+    await up();
+    await press1('Only this one');
+    await nextPicks(1);
+    assert.match(sent[0].note, /^Change this element only, .*: py-2 → py-3 \(now in src\/components\/Utility\.jsx:7\)$/);
+    assert.deepEqual(await each('padding-top'), thrice('8px'));
+    assert.deepEqual(saves(), []);
   });
 
   await t.test('the page throws no errors', () => {

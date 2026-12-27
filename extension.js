@@ -109,11 +109,11 @@ async function resolveSource(pick, ask) {
 async function resolveChain(pick) {
   const get = cachedFetch();
   const chain = [];
-  for (const owner of pick.owners) {
+  for (const [i, owner] of pick.owners.entries()) {
     try {
       const pos = await positionFromStack(owner.stack, io(get));
       const file = pos && (await findWorkspaceFile(pos.rel, false));
-      if (file && file !== CANCELLED) chain.push({ file, line: pos.line, column: pos.column, name: owner.name, hasText: owner.hasText });
+      if (file && file !== CANCELLED) chain.push({ file, line: pos.line, column: pos.column, name: owner.name, hasText: owner.hasText, owner: i });
     } catch (err) {
       log.appendLine(`call site lookup failed for <${owner.name || 'unnamed component'}>: ${err.message}`);
     }
@@ -209,8 +209,9 @@ async function translationSpots(pick, exact, chain) {
 async function classSpots(pick, exact, chain) {
   if (!pick.classes) return [];
   const places = [exact, ...chain].filter((c) => c.line);
-  const found = await Promise.all(places.map(async (c) => findClasses(await docText(c.file), c.line, c.column, pick.classes).map((hit) => ({ file: c.file, ...hit }))));
-  return found.flat();
+  const found = await Promise.all(places.map(async (c) => findClasses(await docText(c.file), c.line, c.column, pick.classes).map((hit) => ({ file: c.file, owner: c.owner, ...hit }))));
+  // One place can be found twice: as the element's own line and as a call site.
+  return found.flat().filter((f, i, all) => all.findIndex((o) => o.file === f.file && o.line === f.line && o.column === f.column) === i);
 }
 
 // Offers the rule's declarations and selects the chosen value, ready to type over. One declaration opens straight away.
@@ -546,9 +547,40 @@ async function findStyles({ cascade }) {
   return found.filter(Boolean);
 }
 
+// The element's classes, by the string in the code each is written in. owner: which of pick.owners passed that string, or none for the
+// element's own JSX. In cn('a b', on ? 'a c' : 'a d') a class counts for the string that is on the element most completely.
+async function findClassNames(pick) {
+  const exact = pick.classes && (await resolveSource(pick, false));
+  if (!exact) return [];
+  const on = new Set(pick.classes.split(/\s+/).filter(Boolean));
+  const share = ({ value }) => {
+    const names = value.split(/\s+/).filter(Boolean);
+    return names.filter((n) => on.has(n)).length / names.length;
+  };
+  const hits = (await classSpots(pick, exact, await resolveChain(pick))).filter((h) => mayWrite(h.file));
+  const taken = new Map();
+  for (const hit of [...hits].sort((a, b) => share(b) - share(a))) {
+    for (const name of hit.value.split(/\s+/)) if (on.has(name) && !taken.has(name)) taken.set(name, hit);
+  }
+  const found = await Promise.all(hits.map(async (hit) => {
+    const source = await docText(hit.file);
+    const start = offsetOf(source, hit.line, hit.column);
+    const spot = (offset, length, more) => offer({ file: hit.file, source, offset, length, kind: 'class', ...more });
+    const classes = [...hit.value.matchAll(/\S+/g)].filter((m) => taken.get(m[0]) === hit).map((m) => ({ value: m[0], spot: spot(start + m.index, m[0].length) }));
+    return {
+      owner: hit.owner,
+      where: `${relative(hit.file)}:${hit.line}`,
+      at: offer({ file: hit.file, source, offset: start, kind: 'place' }),
+      add: spot(start + hit.value.trimEnd().length, 0, { around: [' ', ''] }),
+      classes,
+    };
+  }));
+  return found.filter((g) => g.classes.length);
+}
+
 async function inspect(pick) {
-  const [words, groups] = await Promise.all([findWords(pick), findStyles(pick)]);
-  return { words, groups };
+  const [words, groups, classes] = await Promise.all([findWords(pick), findStyles(pick), findClassNames(pick)]);
+  return { words, groups, classes };
 }
 
 async function goTo({ spot }) {

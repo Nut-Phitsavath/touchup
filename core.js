@@ -233,28 +233,64 @@ function ruleDeclarations(source, line) {
 }
 
 // The class strings in the opening tag of the element at a position (1-based) that share a class with the element on the page,
-// as { value, line, column, length }: className="a b", and the strings inside className={cn('a b', ...)}.
+// as { value, line, column, length }: className="a b", the strings inside className={cn('a b', ...)}, and the fixed parts of `a ${b} c`.
+// length: up to the end of the first line.
 function findClasses(source, line, column, classes) {
   const wanted = new Set(classes.split(/\s+/).filter(Boolean));
-  const start = source.split('\n').slice(0, line - 1).reduce((n, l) => n + l.length + 1, 0) + column - 1;
-  const attribute = /\bclass(?:Name)?=/g;
-  attribute.lastIndex = start;
-  const at = attribute.exec(source);
-  // Past the opening tag, the attribute belongs to a child or to the next element.
-  if (!at || /(?<!=)>\s*[<{\w]/.test(source.slice(start, at.index))) return [];
   const found = [];
-  let depth = 0;
-  for (const m of source.slice(at.index + at[0].length).matchAll(/"([^"\n]*)"|'([^'\n]*)'|`([^`$]*)`|[{}]/g)) {
-    if (m[0] === '{') depth++;
-    else if (m[0] === '}') depth--;
-    else {
-      const value = m[1] ?? m[2] ?? m[3];
-      if (value.split(/\s+/).some((c) => wanted.has(c))) {
-        const before = source.slice(0, at.index + at[0].length + m.index + 1).split('\n');
-        found.push({ value, line: before.length, column: before.at(-1).length + 1, length: value.length });
+  let i = source.split('\n').slice(0, line - 1).reduce((n, l) => n + l.length + 1, 0) + column - 1;
+  let inClass = false;
+  const keep = (from, to) => {
+    const text = source.slice(from, to);
+    const value = text.trim();
+    if (!inClass || !value.split(/\s+/).some((c) => wanted.has(c))) return;
+    const before = source.slice(0, from + text.indexOf(value)).split('\n');
+    found.push({ value, line: before.length, column: before.at(-1).length + 1, length: value.split('\n')[0].trimEnd().length });
+  };
+  const template = () => {
+    let from = ++i;
+    for (; i < source.length && source[i] !== '`'; i++) {
+      if (source[i] === '\\') i++;
+      else if (source.startsWith('${', i)) {
+        keep(from, i);
+        i += 2;
+        code();
+        from = i + 1;
       }
     }
-    if (depth <= 0) break;
+    keep(from, i);
+  };
+  // Leaves i on the character that closes the string. An apostrophe in the words of <b>don't</b> closes nowhere on its line.
+  const string = (overLines) => {
+    const quote = source[i];
+    let end = i + 1;
+    while (end < source.length && source[end] !== quote && (overLines || source[end] !== '\n')) end += source[end] === '\\' && !overLines ? 2 : 1;
+    if (source[end] !== quote) return;
+    keep(i + 1, end);
+    i = end;
+  };
+  // From inside { to the } that closes it.
+  const code = () => {
+    for (; i < source.length && source[i] !== '}'; i++) {
+      if (source[i] === '{') {
+        i++;
+        code();
+      } else if (source[i] === '`') template();
+      else if (source[i] === '"' || source[i] === "'") string(false);
+      else if (source.startsWith('//', i) && source[i - 1] !== ':') i = (source.indexOf('\n', i) + 1 || source.length + 1) - 1;
+      else if (source.startsWith('/*', i)) i = (source.indexOf('*/', i) + 1 || source.length);
+    }
+  };
+  for (; i < source.length && source[i] !== '>'; i++) {
+    if (source[i] === '"' || source[i] === "'") string(true);
+    else if (source[i] === '{') {
+      i++;
+      code();
+    } else {
+      // Which attribute the next value belongs to.
+      const name = /^([\w:.-]+)=/.exec(/[\w:.-]/.test(source[i - 1] || '') ? '' : source.slice(i, i + 80));
+      if (name) inClass = /(?:^|:)class(?:Name)?$/.test(name[1]);
+    }
   }
   return found;
 }

@@ -18,6 +18,7 @@ const shop = path.join(dir, 'Shop.jsx');
 const menu = path.join(dir, 'menu.js');
 const SHOP = 'const bill = ["Latte"]\nconst a = <b>{name}</b>\nconst b = <b>{price}</b>\nconst c = <Tag label="New" />\nconst d = <b>{a}</b>, e = <b>Go</b>\nconst f = <p><b>Yes</b><i>Yes</i></p>\n';
 const MENU = "export const menu = ['Latte', 'Mocha']\n";
+const tagged = path.join(dir, 'Tagged.jsx');
 const sheet = path.join(dir, 'shop.css');
 const SHEET = '.pay {\n  color: #FFF;\n  background: $brand;\n}\n.row button { min-height: 52px; color: var(--ink) }\n@media (max-width: 600px) {\n  .pay { color: #2f6b4f; }\n}\n';
 fs.writeFileSync(sheet, SHEET);
@@ -58,7 +59,7 @@ const vscode = {
   ThemeColor: class {},
   workspace: {
     asRelativePath: (p) => path.relative(dir, p.fsPath || p),
-    findFiles: async (glob) => (glob.endsWith('.css') ? [sheet] : [file, dictionary, button, shop, menu]).map(uri),
+    findFiles: async (glob) => (glob.endsWith('.css') ? [sheet] : [file, dictionary, button, shop, menu, tagged]).map(uri),
     get textDocuments() { return [...unsaved.keys()].map(document); },
     openTextDocument: async (u) => document(u.fsPath),
     // Like VS Code: positions are those of the text before the edit, and the document is dirty until it is saved.
@@ -397,4 +398,25 @@ test('a rule that is nowhere in the project is left out, and a rule opens in the
   await run('goto', { spot: row.at });
   assert.equal(shown.start.line, 4);
   await assert.rejects(saveAll([row.at, 'x']), /pick it again/i);
+});
+
+const TAGGED = 'const list = names.map((n) => <Chip className="ms-2" />)\nfunction Chip({ className }) {\n  return <b className={cn(\'h-12 px-4 \', on ? "px-4 font-bold" : "px-4 font-normal", className)}>{n}</b>\n}\n';
+const classesOf = async (classes, owners = []) => {
+  fs.writeFileSync(tagged, TAGGED);
+  return (await run('inspect', { ...pick, text: '', components: ['Chip'], source: `${tagged}:3:10`, classes, owners })).classes;
+};
+
+test('the classes of the element come with their place, each from the string it was written in', async () => {
+  const found = await classesOf('h-12 px-4 font-bold');
+  assert.deepEqual(found.map((g) => [g.where, g.owner, g.classes.map((c) => c.value)]), [['Tagged.jsx:3', undefined, ['h-12', 'px-4']], ['Tagged.jsx:3', undefined, ['font-bold']]]);
+  const [first, second] = found;
+  const r = await saveAll([first.classes[1].spot, 'px-5'], [first.add, 'gap-2'], [second.classes[0].spot, 'font-black']);
+  assert.deepEqual(r.saved, ['Tagged.jsx:3']);
+  assert.equal(disk(tagged), TAGGED.replace("px-4 '", "px-5 gap-2 '").replace('font-bold', 'font-black'));
+});
+
+test('a class with a space or a quote in it is refused', async () => {
+  const [first] = await classesOf('h-12 px-4');
+  for (const bad of ['a b', "a'b", '', 'a{b}']) await assert.rejects(saveAll([first.classes[0].spot, bad]), undefined, bad);
+  assert.equal(disk(tagged), TAGGED);
 });

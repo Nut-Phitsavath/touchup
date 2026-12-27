@@ -291,3 +291,14 @@ test('the rules the box asks about are cleaned like everything else from a page'
   assert.deepEqual(parsePick({ selector: '#x', cascade: [rule, { file: 'a.css' }, { file: 'a.css', selector: '.b', nth: 'x' }] }).cascade, [{ file: 'a.css', selector: '.a', nth: 1, total: 2 }]);
   assert.equal(parsePick({ selector: '#x', cascade: Array(100).fill(rule) }).cascade.length, 40);
 });
+
+test('findClasses reads template strings with values in them, and stops where the tag ends', () => {
+  const values = (src, classes, column = 1) => findClasses(src, 1, column, classes).map((f) => f.value);
+  const button = "<b className={`h-11 px-5 ${on\n  ? \"bg-black\"\n  : `bg-white ${wide ? 'w-full' : ''}`} font-bold`}\n>\n  <i className=\"h-11\">x</i><i className={`px-5`} /></b>";
+  assert.deepEqual(values(button, 'h-11 px-5 bg-black font-bold'), ['h-11 px-5', 'bg-black', 'font-bold']);
+  assert.deepEqual(values(button, 'h-11 px-5 bg-white w-full'), ['h-11 px-5', 'bg-white', 'w-full']);
+  assert.deepEqual(values('<Card\n  onPick={() => a > b}\n/>\n)}\n<p className="h-11">x</p>', 'h-11'), []);
+  assert.deepEqual(values("<b icon={<i className=\"px-5\">don't</i>} className={cn(\n  // it's a comment, \"h-11\"\n  'h-11', /* 'px-5' */ `px-5`)}>", 'h-11 px-5'), ['h-11', 'px-5']);
+  const lines = findClasses('<b className="\n    h-11\n    px-5\n  ">', 1, 1, 'px-5');
+  assert.deepEqual(lines, [{ value: 'h-11\n    px-5', line: 2, column: 5, length: 4 }]);
+});
