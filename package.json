@@ -1,19 +1,19 @@
 {
   "name": "element-to-claude",
   "displayName": "Touchup: fix your UI on the page",
-  "description": "Click an element on your localhost page to change its words, CSS values or Tailwind classes and save them to your code, or send its exact lines to Claude Code with a note. For React (Vite, Next.js). Formerly Element to Claude.",
+  "description": "Click an element on your localhost page to change its words, CSS values or Tailwind classes and save them to your code, or send its exact lines to Claude Code with a note. For React (Vite, Next.js) and plain HTML. Formerly Element to Claude.",
   "version": "1.4.0",
   "publisher": "nut-phitsavath",
   "license": "MIT",
   "icon": "icon.png",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Nut-Phitsavath/element-to-claude"
+    "url": "https://github.com/Nut-Phitsavath/touchup"
   },
   "bugs": {
-    "url": "https://github.com/Nut-Phitsavath/element-to-claude/issues"
+    "url": "https://github.com/Nut-Phitsavath/touchup/issues"
   },
-  "homepage": "https://github.com/Nut-Phitsavath/element-to-claude#readme",
+  "homepage": "https://github.com/Nut-Phitsavath/touchup#readme",
   "categories": [
     "AI",
     "Other"
