@@ -1,5 +1,5 @@
 // The extension's own HTTP endpoint that pages send picks to. No vscode import, so server.test.js runs under plain node.
-const { isAllowedOrigin, isAllowedHost, parsePick, parsePicks, parseSave, chooseTarget, cleanLogLine } = require('./core');
+const { isAllowedOrigin, isAllowedHost, parsePick, parsePicks, parseSave, parseUndo, parseTell, chooseTarget, cleanLogLine } = require('./core');
 
 // Ten elements with their React stacks.
 const MAX_BODY = 1024 * 1024;
@@ -12,7 +12,11 @@ const PARSERS = {
   '/peek': parsePick,
   '/inspect': parsePick,
   '/save': parseSave,
-  '/undo': (raw) => ({ undo: String(raw?.undo) }),
+  '/undo': parseUndo,
+  '/redo': () => ({}),
+  '/changes': () => ({}),
+  '/review': () => ({}),
+  '/tell': parseTell,
   '/goto': (raw) => ({ spot: String(raw?.spot) }),
   // raw: the line of the note it takes the place of.
   '/keep': (body) => ({ ...parsePicks(body), raw: typeof body.raw === 'string' ? body.raw : undefined }),
@@ -22,9 +26,9 @@ const PARSERS = {
 };
 
 // Raised when what a page sends changes. After an update, windows that haven't reloaded still run the old version and would refuse it.
-const PROTOCOL = 4;
+const PROTOCOL = 5;
 
-// run(kind, pick) does the editor work for a 'pick' (a note and several elements), 'open', 'css', 'peek', 'inspect', 'save', 'undo', 'goto', 'keep', 'notes', 'tick' or 'send-notes', and may return something for the page; ownPort() is this window's port right now.
+// run(kind, pick) does the editor work for a 'pick' (a note and several elements), 'open', 'css', 'peek', 'inspect', 'save', 'undo', 'redo', 'changes', 'review', 'tell', 'goto', 'keep', 'notes', 'tick' or 'send-notes', and may return something for the page; ownPort() is this window's port right now.
 function createHandler({ pickerJs, ports, ownPort, lastFocused, log, run, onError }) {
   let queue = Promise.resolve();
 

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { stepNumber, specificity, stepClass, retune, sidePart, setSide, dragLength, sideClass, dragClass, newSize, spacingBody } = require('./steps');
+const { stepNumber, specificity, stepClass, retune, sidePart, setSide, shortSides, dragLength, sideClass, dragClass, newSize, spacingBody } = require('./steps');
 
 test('arrow keys change the number at the caret and leave the rest', () => {
   assert.deepEqual(stepNumber('0 0 16px', 5, 10), { value: '0 0 26px', start: 4, end: 6 });
@@ -132,4 +132,9 @@ test('a class Tailwind has not made yet can be shown', () => {
   assert.equal(spacingBody('max-w-90'), 'max-width: calc(var(--spacing, 0.25rem) * 90);');
   assert.equal(spacingBody('px-[1px]'), 'padding-right: 1px; padding-left: 1px;');
   for (const other of ['text-lg', 'mx-auto', 'max-w-md']) assert.equal(spacingBody(other), null);
+});
+
+test('sides that say the same are written once', () => {
+  const cases = { '4px auto 4px auto': '4px auto', '4px 0 4px auto': '4px 0 4px auto', '1px 2px 3px 2px': '1px 2px 3px', '0 0 0 0': '0', 'auto auto': 'auto', '4px auto': '4px auto', 'calc(1px + 2px) 0 calc(1px + 2px) 0': 'calc(1px + 2px) 0', '4px auto 4px auto !important': '4px auto !important' };
+  for (const [long, short] of Object.entries(cases)) assert.equal(shortSides(long), short);
 });

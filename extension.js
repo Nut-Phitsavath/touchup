@@ -6,7 +6,8 @@ const { findComponent, isProjectSource, parseSource, findRuleLine, findRuleLines
 const { startProxy, findOpenPorts, isHttps } = require('./proxy');
 const { matchWorkspaceFile, positionFromStack, stylesheetSource } = require('./sourcemap');
 const { createHandler } = require('./server');
-const { encode, addDeclaration, applyEdits, offsetOf, readNotes, noteEntry, addNote: addNoteTo, changeNote, tickNote } = require('./edits');
+const { encode, addDeclaration, applyEdits, removal, offsetOf, readNotes, noteEntry, addNote: addNoteTo, changeNote, tickNote } = require('./edits');
+const { createHistory, commitMessage } = require('./history');
 const { readStrings, elementCode, lookupTranslation } = require('./translations');
 
 const BASE_PORT = 5199;
@@ -351,13 +352,22 @@ async function addNote(note) {
   if (!inClaude()) {
     await vscode.env.clipboard.writeText(note);
     vscode.window.showInformationMessage('Touchup: your note is on the clipboard. Paste it into Claude after the mentions.');
-    return;
+    return false;
   }
   await vscode.env.clipboard.writeText(` ${note}`);
   await vscode.commands.executeCommand('editor.action.clipboardPasteAction');
   // The panel reads the clipboard after the command has returned.
   await pause(300);
   await vscode.env.clipboard.writeText(before);
+  return true;
+}
+
+// A note about the page, not about an element. The dev server's own address, since Touchup's is gone once VS Code closes.
+async function tell({ note, url }) {
+  const page = new URL(url);
+  for (const [port, proxy] of proxies) if (String(proxy.port) === page.port) page.port = port;
+  await vscode.commands.executeCommand('claude-vscode.focus').then(undefined, () => {}); // without Claude Code the note waits on the clipboard
+  return { pasted: await addNote(`On ${page.href}: ${note}`) };
 }
 
 // The values tried on the page, as Claude gets to read them.
@@ -673,12 +683,10 @@ async function sendNotes() {
 async function goTo({ spot }) {
   const s = spots.get(spot);
   if (!s) throw new Error(GONE);
-  await openAt(s.file, (await docText(s.file)).slice(0, s.offset).split('\n').length, 1);
+  await openAt(s.file, lineOf(await docText(s.file), s.offset), 1);
 }
 
-// id -> what a save changed, to put it back.
-const saves = new Map();
-let lastSave = 0;
+const history = createHistory();
 
 // changes: [{ file, doc, list: [{ offset, old, text }] }]. Each file saved before stays saved; one with unsaved typing is left for the user to save.
 async function writeFiles(changes) {
@@ -699,32 +707,51 @@ async function writeFiles(changes) {
 
 const openDoc = (file) => vscode.workspace.openTextDocument(vscode.Uri.file(file));
 
-async function save({ edits }) {
+// What one edit did, for the list of changes and the commit message.
+function describe({ kind, old, prop }, value, sent) {
+  if (kind === 'css') return { kind: 'value', prop, from: old, to: value };
+  if (kind === 'add') return { kind, prop: value.split(':')[0].trim(), from: '', to: value.slice(value.indexOf(':') + 1).trim() };
+  if (kind === 'class') return { kind, prop: sent, from: old, to: value };
+  return { kind: 'words', from: old, to: value };
+}
+
+// file -> its text of now, for the history, which doesn't wait. A file that is gone has none.
+async function textsOf(files) {
+  const texts = new Map(await Promise.all([...new Set(files)].map(async (file) => [file, await docText(file).catch(() => undefined)])));
+  return (file) => texts.get(file);
+}
+
+const lineOf = (text, offset) => text.slice(0, offset).split('\n').length;
+
+async function save({ edits, name }) {
   const files = new Map();
-  for (const { spot, value } of edits) {
+  const what = [];
+  for (const { spot, value, prop, off } of edits) {
     const s = spots.get(spot);
     if (!s || s.kind === 'place') throw new Error(GONE);
-    const text = encode(s.kind, value, s.quote);
+    if (off && !['css', 'class'].includes(s.kind)) throw new Error('only a class or a value can be taken off');
+    const text = off ? '' : encode(s.kind, value, s.quote);
     if (!files.has(s.file)) files.set(s.file, []);
+    what.push({ file: s.file, name, ...describe(s, value, prop) });
     // A second new line for the same rule goes after the first, which has already closed the line before it.
     const first = s.around && files.get(s.file).find((e) => e.around && e.offset === s.offset);
     if (first) first.text += s.around.join(text).replace(/^;/, '');
-    else files.get(s.file).push({ ...s, text: s.around ? s.around.join(text) : text });
+    else files.get(s.file).push({ ...s, off, text: s.around ? s.around.join(text) : text });
   }
   const changes = [];
-  for (const [file, list] of files) {
+  for (const [file, asked] of files) {
     const doc = await openDoc(file);
     const before = doc.getText();
-    const after = applyEdits(before, list);
     // All or nothing: half of a rename is worse than none.
-    if (after === null) return { changed: relative(file) };
+    if (applyEdits(before, asked) === null) return { changed: relative(file) };
+    const list = asked.map((e) => (e.off ? removal(before, e) : e));
+    const after = applyEdits(before, list);
     changes.push({ file, doc, list, before, after });
   }
   const { unsaved } = await writeFiles(changes);
-  const undo = `u${++lastSave}`;
   // Read back, since saving can also format the file.
-  saves.set(undo, await Promise.all(changes.map(async ({ file, before }) => ({ file, before, after: await docText(file) }))));
-  if (saves.size > 20) saves.delete(saves.keys().next().value);
+  const now = await textsOf([...files.keys()]);
+  const undo = history.record({ files: changes.map(({ file, before, list }) => ({ file, before, after: now(file), edits: list.map(({ offset, old, text }) => ({ offset, old, text })) })), what });
   const where = ({ file, list, after }) => list.map((e) => {
     const shift = list.reduce((n, o) => (o.offset < e.offset ? n + o.text.length - o.old.length : n), 0);
     // An added line starts with the end of the one before it.
@@ -733,21 +760,106 @@ async function save({ edits }) {
   return { saved: [...new Set(changes.flatMap(where))], unsaved, undo };
 }
 
-async function undo({ undo: id }) {
-  const files = saves.get(id);
-  if (!files) throw new Error('this is too long ago to undo here. Use Cmd+Z in the file');
-  const changes = [];
-  for (const { file, before, after } of files) {
-    const doc = await openDoc(file);
-    if (doc.getText() !== after) return { changed: relative(file) };
-    changes.push({ file, doc, list: [{ offset: 0, old: after, text: before }] });
-  }
-  await writeFiles(changes);
-  saves.delete(id);
-  return { undone: true };
+// Undo or redo, as the history worked it out.
+async function turn(plan) {
+  if (plan.changed) return { changed: relative(plan.changed) };
+  await writeFiles(await Promise.all(plan.files.map(async ({ file, edits }) => ({ file, doc: await openDoc(file), list: edits }))));
+  history.settle(plan, await textsOf(plan.files.map((f) => f.file)));
 }
 
-const RUN = { pick: mention, open: openCode, css: openCss, peek, inspect, save, undo, goto: goTo, keep, notes, tick, 'send-notes': sendNotes };
+async function undo({ undo: id }) {
+  const read = await textsOf(history.files());
+  const plan = history.undo(id, read);
+  if (plan.blocked) return { blocked: true };
+  if (!plan.files && !plan.changed) throw new Error('this is too long ago to undo here. Use Cmd+Z in the file');
+  return (await turn(plan)) || { undone: true };
+}
+
+async function redo() {
+  const plan = history.redo(await textsOf(history.files()));
+  if (!plan.files && !plan.changed) throw new Error('there is nothing to redo');
+  return (await turn(plan)) || { redone: true, saved: (await changes()).changes.find((c) => c.id === plan.id).where.split(', ') };
+}
+
+// Git hands out a new object for a repository each time, so they are told apart by folder.
+// folder -> the commit it was on when last seen.
+const repositories = new Map();
+// folder -> the message Touchup put in its commit field.
+const messages = new Map();
+
+// The Git repository a file is in, or undefined, also when Git is switched off in VS Code.
+async function repositoryOf(file) {
+  const extension = vscode.extensions.getExtension('vscode.git');
+  if (!extension) return undefined;
+  const git = extension.isActive ? extension.exports : await extension.activate();
+  const repo = git?.enabled ? git.getAPI(1).getRepository(vscode.Uri.file(file)) : null;
+  if (!repo) return undefined;
+  const root = repo.rootUri.fsPath;
+  if (!repositories.has(root)) {
+    repositories.set(root, repo.state.HEAD?.commit);
+    repo.state.onDidChange(() => committed(repo));
+  }
+  return repo;
+}
+
+// After a commit, the changes in files that have nothing left to commit are done.
+async function committed(repo) {
+  const now = repo.state.HEAD?.commit;
+  const root = repo.rootUri.fsPath;
+  if (now === repositories.get(root)) return;
+  repositories.set(root, now);
+  const { workingTreeChanges, indexChanges, mergeChanges, untrackedChanges = [] } = repo.state;
+  const left = new Set([...workingTreeChanges, ...indexChanges, ...mergeChanges, ...untrackedChanges].map((c) => c.uri.fsPath));
+  for (const file of history.files()) {
+    const typing = vscode.workspace.textDocuments.some((d) => d.isDirty && d.uri.fsPath === file);
+    if (!left.has(file) && !typing && (await repositoryOf(file))?.rootUri.fsPath === root) history.forget(file);
+  }
+}
+
+// Opens Source Control with the commit message filled in. Never stages, commits or replaces what someone typed.
+async function review() {
+  const byRepo = new Map();
+  for (const change of history.list().reverse()) {
+    for (const { file } of change.files) {
+      const repo = await repositoryOf(file);
+      if (!repo) continue;
+      const root = repo.rootUri.fsPath;
+      byRepo.set(root, { repo, list: [...(byRepo.get(root)?.list || []), ...change.what.filter((w) => w.file === file)] });
+    }
+  }
+  if (!byRepo.size) return { git: false };
+  let kept = false;
+  for (const [root, { repo, list }] of byRepo) {
+    const typed = repo.inputBox.value;
+    if (typed.trim() && typed !== messages.get(root)) kept = true;
+    else messages.set(root, (repo.inputBox.value = commitMessage(list)));
+  }
+  await vscode.commands.executeCommand('workbench.view.scm');
+  return { git: true, kept };
+}
+
+// Every change that can still be undone, newest first.
+async function changes() {
+  const read = await textsOf(history.files());
+  const line = ({ kind, prop, from, to }) => ({ ...(kind === 'value' || kind === 'add' ? { prop } : {}), from, to });
+  return {
+    changes: history.list(read).filter((c) => read(c.files[0].file) !== undefined).map((c) => {
+      const places = c.files.map(({ file, offset }) => ({ file, offset, source: read(file) || '' }));
+      return {
+        id: c.id,
+        lines: c.what.filter((w) => c.files.some((f) => f.file === w.file)).map(line),
+        where: places.map((p) => `${relative(p.file)}:${lineOf(p.source, p.offset)}`).join(', '),
+        at: offer({ ...places[0], kind: 'place' }),
+        name: c.what[0].name,
+        blocked: c.blocked,
+      };
+    }),
+    redo: history.canRedo(),
+    git: (await Promise.all(history.files().map(repositoryOf))).some(Boolean),
+  };
+}
+
+const RUN = { pick: mention, open: openCode, css: openCss, peek, inspect, save, undo, redo, changes, review, tell, goto: goTo, keep, notes, tick, 'send-notes': sendNotes };
 
 const handle = createHandler({
   pickerJs: PICKER_JS,

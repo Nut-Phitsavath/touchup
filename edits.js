@@ -75,6 +75,19 @@ function applyEdits(source, edits) {
   return [...edits].sort((a, b) => b.offset - a.offset).reduce((s, e) => s.slice(0, e.offset) + e.text + s.slice(e.offset + e.old.length), source);
 }
 
+// The edit that takes a class or a declaration off, with the space or the line it stood on.
+function removal(source, { kind, offset, old }) {
+  let [start, end] = [offset, offset + old.length];
+  if (kind === 'css') {
+    start -= /[\w-]+\s*:\s*$/.exec(source.slice(0, offset))[0].length;
+    end += (/^\s*;/.exec(source.slice(end)) || [''])[0].length;
+  }
+  const space = /\s*$/.exec(source.slice(0, start))[0].length;
+  if (space) start -= space;
+  else end += /^\s*/.exec(source.slice(end))[0].length;
+  return { offset: start, old: source.slice(start, end), text: '' };
+}
+
 // ---- ui-notes.md: one tick line per note, readable for people and for Claude ----
 
 const NOTE_LINE = /^- \[([ xX])\] (.*) \((\S+?)(?:, (.+))?\) <!-- (\S*) \| (.*) -->$/;
@@ -118,4 +131,4 @@ function changeNote(text, raw, entry) {
   return text.slice(0, at) + entry + text.slice(end + old);
 }
 
-module.exports = { encode, addDeclaration, applyEdits, offsetOf, readNotes, noteEntry, addNote, changeNote, tickNote };
+module.exports = { encode, addDeclaration, applyEdits, removal, offsetOf, readNotes, noteEntry, addNote, changeNote, tickNote };

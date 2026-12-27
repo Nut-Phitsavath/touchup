@@ -63,9 +63,23 @@ function parsePicks(raw) {
 // What the box saves: new values for places the extension gave out itself. A page never names a file.
 function parseSave(raw) {
   const edits = raw?.edits;
-  const ok = Array.isArray(edits) && edits.length && edits.length <= 40 && edits.every((e) => /^s\d+$/.test(e?.spot) && typeof e.value === 'string' && e.value.length <= 2000);
+  const ok = Array.isArray(edits) && edits.length && edits.length <= 40
+    && edits.every((e) => /^s\d+$/.test(e?.spot) && typeof e.value === 'string' && e.value.length <= 2000 && (e.prop === undefined || /^[a-z-]{1,40}$/.test(e.prop)))
+    && (raw.name === undefined || (typeof raw.name === 'string' && raw.name.length <= 80 && !/[\r\n]/.test(raw.name)));
   if (!ok) throw new Error('invalid save');
-  return { edits: edits.map(({ spot, value }) => ({ spot, value })) };
+  return { edits: edits.map(({ spot, value, prop, off }) => ({ spot, value: off === true ? '' : value, ...(prop && { prop }), ...(off === true && { off }) })), ...(raw.name && { name: raw.name }) };
+}
+
+function parseUndo(raw) {
+  if (!/^u\d+$/.test(raw?.undo)) throw new Error('invalid undo');
+  return { undo: raw.undo };
+}
+
+// A note about the page itself.
+function parseTell(raw) {
+  const [note, url] = [oneLine(raw?.note, 1000), oneLine(raw?.url, 500)];
+  if (!note || !isAllowedOrigin(url)) throw new Error('invalid note');
+  return { note, url };
 }
 
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -297,4 +311,4 @@ function findClasses(source, line, column, classes) {
   return found;
 }
 
-module.exports = { parsePicks, findClasses, isAllowedOrigin, isAllowedHost, parsePick, chooseTarget, cleanLogLine, findComponent, isProjectSource, parseSource, findRuleLine, findText, ruleDeclarations, parseSave, findTexts, findRuleLines };
+module.exports = { parsePicks, findClasses, isAllowedOrigin, isAllowedHost, parsePick, chooseTarget, cleanLogLine, findComponent, isProjectSource, parseSource, findRuleLine, findText, ruleDeclarations, parseSave, parseUndo, parseTell, findTexts, findRuleLines };

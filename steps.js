@@ -169,6 +169,16 @@ function setSide(prop, value, side, text, alone = false, rtl = false) {
   return order.map((s) => (s === side ? text : sidePart(prop, value, s, rtl).text)).join(' ') + (NOT_IMPORTANT.exec(value)?.[0] || '');
 }
 
+// "4px auto 4px auto" is "4px auto".
+function shortSides(value) {
+  const important = NOT_IMPORTANT.exec(value)?.[0] || '';
+  const parts = value.slice(0, value.length - important.length).match(/(?:[^\s(]|\((?:[^()]|\([^()]*\))*\))+/g);
+  if (parts.length === 4 && parts[1] === parts[3]) parts.pop();
+  if (parts.length === 3 && parts[0] === parts[2]) parts.pop();
+  if (parts.length === 2 && parts[0] === parts[1]) parts.pop();
+  return parts.join(' ') + important;
+}
+
 // The length moved by `px` pixels, in its own unit, where one unit is `unitPx` pixels. Null when it isn't a plain length.
 function dragLength(text, px, unitPx, min) {
   const m = /^([-+]?\d*\.?\d+)(px|rem|em|%)?$/i.exec(text);
@@ -218,4 +228,4 @@ function spacingBody(name, rtl = false) {
   return set.sides.map((side) => `${set.kind === 'size' ? size + side : set.kind === 'gap' ? `${side}-gap` : `${set.kind}-${side}`}: ${value};`).join(' ');
 }
 
-if (typeof module !== 'undefined') module.exports = { stepNumber, specificity, stepClass, retune, sidePart, setSide, dragLength, sideClass, dragClass, newSize, spacingBody };
+if (typeof module !== 'undefined') module.exports = { stepNumber, specificity, stepClass, retune, sidePart, setSide, shortSides, dragLength, sideClass, dragClass, newSize, spacingBody };

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { encode, addDeclaration, applyEdits, readNotes, noteEntry, addNote, changeNote, tickNote } = require('./edits');
+const { encode, addDeclaration, applyEdits, removal, readNotes, noteEntry, addNote, changeNote, tickNote } = require('./edits');
 
 test('words are escaped for where they are written', () => {
   assert.equal(encode('string', "it's", "'"), "it\\'s");
@@ -90,4 +90,14 @@ test('a changed note takes the place of the old one, with its tried values', () 
   assert.equal(changeNote(text, LINE, noteEntry({ ...NOTE, note: 'Red', tried: ['color a → b'] })), `a\n${LINE.replace(NOTE.note, 'Red')}\n      try color a → b\n${other}\n`);
   // Nothing new was tried, so what was tried before still holds.
   assert.equal(changeNote(text, LINE, noteEntry({ ...NOTE, note: 'Red', tried: [] })), text.replace(NOTE.note, 'Red'));
+});
+
+test('taking a class or a declaration off leaves no double space and no empty line', () => {
+  const off = (source, old, kind) => applyEdits(source, [removal(source, { kind, offset: source.indexOf(old), old })]);
+  assert.equal(off('<b className="flex mt-4 p-2">', 'mt-4', 'class'), '<b className="flex p-2">');
+  assert.equal(off('<b className="mt-4 p-2">', 'mt-4', 'class'), '<b className="p-2">');
+  assert.equal(off('<b className="mt-4">', 'mt-4', 'class'), '<b className="">');
+  assert.equal(off('.a {\n  color: red;\n  justify-self: center;\n}\n', 'center', 'css'), '.a {\n  color: red;\n}\n');
+  assert.equal(off('.a { color: red; justify-self: center }', 'center', 'css'), '.a { color: red; }');
+  assert.equal(off('.a { justify-self : center; color: red }', 'center', 'css'), '.a { color: red }');
 });

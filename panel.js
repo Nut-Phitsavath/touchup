@@ -65,7 +65,7 @@ const PANEL_CSS = `
 // note: the box. post(route, body), snapshot(el, text), cascade(el), classes: the picker's own. send(text): to Claude, as if typed in the note.
 // moved(hold): the box changed size; hold keeps it where it is.
 // busy(): whether an element is being picked, when handles would be in the way.
-function createPanel({ root, note, post, snapshot, cascade, classes, send, moved, busy }) {
+function createPanel({ root, note, post, snapshot, cascade, classes, send, moved, busy, aligned }) {
   const style = document.createElement('style');
   style.textContent = PANEL_CSS;
   const fix = document.createElement('div');
@@ -102,6 +102,8 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
   // Only the newest look at an element may draw.
   let turn = 0;
   let saving = false;
+  // The code of this element was looked up.
+  let looked = false;
 
   const make = (tag, className, text) => {
     const n = document.createElement(tag);
@@ -224,9 +226,9 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
   // Tailwind makes the CSS of a new class once it is in the code. Until then this stands in for it, made from the class it replaces.
   let made = null;
   // Whether the page can show the class now.
-  function canShow({ decl, value }) {
+  function canShow({ decl, value, body: known }) {
     if (classes.has(el, value)) return true;
-    const body = (decl?.body && retune(decl.body, decl.value, value)) || spacingBody(value, getComputedStyle(el).direction === 'rtl');
+    const body = known || (decl?.body && retune(decl.body, decl.value, value)) || spacingBody(value, getComputedStyle(el).direction === 'rtl');
     if (!body) return false;
     const now = getComputedStyle(el);
     if ([...body.matchAll(/var\((--[\w-]+)\)/g)].some((m) => !now.getPropertyValue(m[1]).trim())) return false;
@@ -253,13 +255,13 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
   }
   function putOn(group, mine) {
     takeOff(group);
-    const wanted = mine.filter((t) => oneClass(t.value));
-    group.later = wanted.filter((t) => !canShow(t)).map((t) => t.value);
+    const wanted = mine.filter((t) => t.off || oneClass(t.value));
+    group.later = wanted.filter((t) => !t.off && !canShow(t)).map((t) => t.value);
     if (!wanted.length) return;
     group.worn = new Map();
     for (const e of group.live.same) {
       const from = e.getAttribute('class') || '';
-      const names = from.split(/\s+/).filter(Boolean).map((n) => wanted.find((t) => t.old === n)?.value ?? n);
+      const names = from.split(/\s+/).filter(Boolean).map((n) => wanted.find((t) => t.old === n)?.value ?? n).filter(Boolean);
       const to = [...names, ...wanted.filter((t) => !t.prop).map((t) => t.value)].join(' ');
       if (to === from) continue;
       e.setAttribute('class', to);
@@ -298,6 +300,109 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     }
   }
 
+  // ---- Aligning, for the six buttons of the bar ----
+
+  const WHOLE = /^.*:/; // the "md:" of a class
+  const bare = (value) => value.replace(WHOLE, '');
+  // The value in force that sets a property: { group, decl, text }. For a margin, text is that side's part.
+  function setter(prop) {
+    for (const group of groups) {
+      for (const decl of group.decls) {
+        if (!decl.sets.has(prop) || onPage(group)) continue;
+        const side = /^margin-(\w+)$/.exec(prop)?.[1];
+        const text = group.classes ? '' : side ? sidePart(decl.prop, plain(decl.value), side, rtl())?.text : decl.prop === prop ? plain(decl.value) : '';
+        return { group, decl, side, text };
+      }
+    }
+    return null;
+  }
+  // The way that puts the element where it is now, or undefined.
+  function alignedBy(axis) {
+    for (const place of ['center', 'end', 'start']) {
+      // The way that says the most first: fit-content goes with the margins that came with it.
+      const option = alignOptions(el, axis, place).reverse().find(({ css, classes: names }) => {
+        const inCode = groups.some((g) => g.classes && names.every((n) => [...g.decls.filter((d) => d.sets.size).map((d) => tries.get(d.spot)?.value ?? d.value), ...linesOf(g)].some((v) => bare(v) === n)));
+        return inCode || Object.entries(css).every(([prop, value]) => {
+          const tried = [...tries.values()].find((t) => t.line === prop && !t.group.classes);
+          return (tried ? split(tried.value).value : setter(prop)?.text) === value;
+        });
+      });
+      if (option) return { place, option };
+    }
+    return undefined;
+  }
+  const linesOf = (group) => [...tries.values()].filter((t) => t.group === group && t.line).map((t) => t.value);
+
+  // For the bar: { locked: why the buttons are off, x, y: the place in force, can: { x, y } }.
+  function alignment() {
+    if (!el || editing || !looked) return { locked: 'Looking for its place in the code' };
+    if (!ownGroup()) return { locked: 'There is no class or rule of its own to put this in' };
+    return { x: alignedBy('x')?.place, y: alignedBy('y')?.place, can: { x: alignOptions(el, 'x', 'center').length > 0, y: alignOptions(el, 'y', 'center').length > 0 } };
+  }
+
+  // Puts one way in the tries, or takes it off.
+  function tryAlign(home, option, off) {
+    const put = (decl, value) => tries.set(decl.spot, { spot: decl.spot, group: home, decl, prop: decl.prop, old: decl.value, value, off: !value });
+    const props = Object.keys(option.css);
+    const add = (line, value, body) => tries.set(`${home.add}|${line}`, { spot: home.add, group: home, line, value, body });
+    if (home.classes) {
+      const now = home.decls.filter((d) => d.sets.size && (option.family.includes(bare(d.value)) || (!off && [...d.sets].every((p) => props.includes(p)))));
+      const wanted = off ? [] : option.classes.filter((name) => !now.some((d) => bare(d.value) === name));
+      for (const d of now) {
+        if (!off && option.classes.includes(bare(d.value))) continue;
+        const next = wanted.shift();
+        put(d, next ? (WHOLE.exec(d.value)?.[0] || '') + next : '');
+      }
+      for (const name of wanted) {
+        const mine = props.filter((p) => (name === 'w-fit') === (p === 'width'));
+        add(mine[0], name, mine.map((p) => `${p}: ${option.css[p]}`).join('; '));
+      }
+      return;
+    }
+    for (const prop of [...props, ...(option.clear || []).map((side) => `margin-${side}`)]) {
+      const wanted = !off && option.css[prop];
+      const now = setter(prop);
+      if (!wanted && now?.text !== (option.css[prop] || 'auto')) continue;
+      if (!now || now.group !== home || !now.decl.spot || (!now.text && wanted)) add(prop, `${prop}: ${wanted}`);
+      else if (now.decl.prop === prop) put(now.decl, wanted || '');
+      else {
+        const value = tries.get(now.decl.spot)?.value ?? now.decl.value;
+        put(now.decl, shortSides(setSide(now.decl.prop, value, now.side, wanted || '0', true, rtl())));
+      }
+    }
+  }
+
+  // Moves the element, saved at once when nothing else shares the change. Otherwise it is shown, and the box asks.
+  // Answers with what to say when nothing happened.
+  async function alignTo(axis, place) {
+    const { locked } = alignment();
+    if (locked) return locked;
+    if (saving) return undefined;
+    const home = ownGroup();
+    const now = alignedBy(axis);
+    const waiting = tries.size;
+    let { option } = now || {};
+    const off = now?.place === place;
+    if (!off) {
+      const found = alignOptions(el, axis, place).filter(({ css }) => !Object.keys(css).some((p) => [...el.style].includes(p))).map((o) => [o, moves(home.live.same.slice(0, 100), axis, o)]);
+      option = found.find(([, what]) => what === 'moved')?.[0];
+      if (!option) return found.some(([, what]) => what === 'ragged') ? 'That would put the rows out of line. Pick the block around them, then align it.' : 'Nothing to move: it already fills this space, or is already there.';
+      const stronger = Object.keys(option.css).map(setter).find((s) => s && s.group !== home && groups.indexOf(s.group) < groups.indexOf(home));
+      if (stronger) return `This is set in ${stronger.group.where}, which wins. Change it there.`;
+      // Another way that was in force would pull at it as well.
+      if (now && !now.option.family.some((n) => option.family.includes(n))) tryAlign(home, now.option, true);
+    }
+    tryAlign(home, option, off);
+    told = pulled = null;
+    paint();
+    settle(el);
+    followRows();
+    drawEnd();
+    outline();
+    if (!waiting && !sharedTry()) await write([...tries.values()].map(asEdit));
+    return undefined;
+  }
+
   // ---- What the handles pull at ----
 
   const rtl = () => getComputedStyle(el).direction === 'rtl';
@@ -310,6 +415,15 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
 
   // A rule for tags or *, without a class or an id. It can be about the whole page.
   const forTags = (group) => !group.classes && splitSelectors(group.selector).every((s) => { const [ids, names] = specificity(s); return !ids && !names; });
+
+  // A rule for the whole page is no place for one element.
+  const onPage = (group) => group.live?.same.length > 1 && forTags(group);
+  // Where a new value of this element goes: its Tailwind classes, or a rule of its own.
+  function ownGroup() {
+    const own = groups.filter((g) => g.add && !onPage(g));
+    const styled = (g) => g.decls.some((d) => d.sets.size);
+    return own.find((g) => g.classes && g.decls.some((d) => !d.plain && d.sets.size)) || own.find((g) => !g.classes && g.live.same.length === 1) || own.find((g) => !g.classes) || own.find((g) => g.classes && styled(g));
+  }
 
   // What in the code sets a side: { group, decl, sides, text, value, name, step }, { missing } with the group a new line goes in,
   // or { locked } with the reason why it can't be dragged.
@@ -339,9 +453,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     const holds = (s) => names.some((n) => s.decl.sets.has(n) && Math.abs(parseFloat(getComputedStyle(el).getPropertyValue(n)) - now) < 1);
     const best = kind === 'size' ? found.find(holds) || found[0] : found.sort((a, b) => a.sides.length - b.sides.length)[0];
     if (!best) {
-      const own = groups.filter((g) => g.add && !(g.live?.same.length > 1 && forTags(g)));
-      const styled = (g) => g.decls.some((d) => d.sets.size);
-      const group = own.find((g) => g.classes && g.decls.some((d) => !d.plain && d.sets.size)) || own.find((g) => !g.classes && g.live.same.length === 1) || own.find((g) => !g.classes) || own.find((g) => g.classes && styled(g)) || own[0];
+      const group = ownGroup() || groups.find((g) => g.add && !onPage(g));
       return group ? { missing: true, group, classes: group.classes, name, sides: [side], step: group.classes ? 4 : 1 } : { locked: 'no class here to put it on', name, sides: [side], text: '' };
     }
     if (!best.decl.spot) return { ...best, locked: `change it in ${best.group.where}` };
@@ -360,7 +472,14 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     for (const { kind, side, px, alone } of moves) if (px) last = pullOne(kind, side, px, alone) || last;
     paint();
     settle(el);
-    // Rows of a value that was typed or tried differently show it, and new lines get or lose theirs.
+    followRows();
+    row = last && { ...last, input: fix.querySelector(`[data-spot="${CSS.escape(last.key)}"]`) };
+    if (!row?.input) row = null;
+    drawEnd();
+    outline();
+  }
+  // Rows of a value that was typed or tried differently show it, and new lines get or lose theirs.
+  function followRows() {
     for (const group of groups) {
       for (const decl of group.decls) {
         const input = decl.spot && inputOf(decl);
@@ -371,10 +490,6 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
       }
       drawLines(group);
     }
-    row = last && { ...last, input: fix.querySelector(`[data-spot="${CSS.escape(last.key)}"]`) };
-    if (!row?.input) row = null;
-    drawEnd();
-    outline();
   }
   function pullOne(kind, side, px, alone) {
     const s = source(kind, side);
@@ -461,6 +576,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
       return box;
     }));
     if (!handles.dragging()) drawHandles();
+    aligned();
   }
 
   const isHex = (v) => /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(v);
@@ -717,7 +833,8 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     fix.scrollTop = scroll;
     const again = at && groups.flatMap((g) => (g.selector === at.selector ? g.decls.filter((d) => d.prop === at.prop && d.spot) : []))[0];
     const input = again ? inputOf(again) : root.getElementById('note-text');
-    input?.focus({ preventScroll: true });
+    // Someone at work in the bar stays there.
+    if (!root.activeElement?.closest('#bar')) input?.focus({ preventScroll: true });
   }
   const inputOf = (decl) => fix.querySelector(`[data-spot="${decl.spot}"]`);
 
@@ -733,7 +850,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
   // A value the browser can't read is a typing mistake nearly every time.
   function unreadable() {
     for (const [spot, t] of tries) {
-      if (t.group.classes && oneClass(t.value)) continue;
+      if (t.off || (t.group.classes && oneClass(t.value))) continue;
       const d = t.prop ? t : split(t.value);
       const known = d && (d.prop.startsWith('--') || /\b(?:var|env)\(/.test(d.value) || CSS.supports(d.prop, plain(d.value)));
       if (known) continue;
@@ -745,6 +862,12 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     return null;
   }
 
+  // A class doesn't say which property it is about, and the commit message wants to.
+  function asEdit({ spot, value, group, line, prop, off }) {
+    const about = line || (prop !== 'class' && prop);
+    return { spot, value, ...(group.classes && about && { prop: about }), ...(off && { off }) };
+  }
+
   async function saveStyles() {
     if (saving || !tries.size) return;
     const wrong = unreadable();
@@ -752,7 +875,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
       tell(wrong, true);
       return;
     }
-    await write([...tries.values()].map(({ spot, value }) => ({ spot, value })));
+    await write([...tries.values()].map(asEdit));
   }
 
   async function write(edits) {
@@ -811,6 +934,11 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     }
   }
 
+  // Something else changed the files: what is shown is looked up anew, unless a change is under way here.
+  function renew() {
+    if (el && !editing && !tries.size && !saving) refresh('');
+  }
+
   async function lookAgain() {
     const wanted = [...tries.values()].map((t) => ({ ...t, selector: t.group.selector, nth: t.group.live.nth }));
     try {
@@ -836,7 +964,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
       tries.set(t.line ? `${spot}|${t.line}` : spot, { ...t, spot, group, decl });
     }
     paint();
-    await write([...tries.values()].map(({ spot, value }) => ({ spot, value })));
+    await write([...tries.values()].map(asEdit));
   }
 
   // Moves the change to the strongest rule that styles nothing but this element. Without one, Claude has to make it.
@@ -857,7 +985,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
       send(`${typed ? `${typed}. ` : ''}Change this element only, not the others that share its style.`);
       return;
     }
-    const rest = [...tries].filter(([, t]) => t.group.live.same.length === 1).map(([, { spot, value }]) => ({ spot, value }));
+    const rest = [...tries].filter(([, t]) => t.group.live.same.length === 1).map(([, t]) => asEdit(t));
     const moving = mine.map(([, t]) => ({ spot: own.add, value: text(t) }));
     // On the page too: out of the shared rule, into this one.
     for (const [spot] of mine) tries.delete(spot);
@@ -903,6 +1031,9 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     } catch {
       // The note works without it.
     }
+    if (el !== element) return;
+    looked = true;
+    aligned();
   }
 
   // at: where on the page the words were double-clicked.
@@ -1092,6 +1223,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
   }
 
   function close() {
+    looked = false;
     el?.removeEventListener('pointerleave', atRest);
     turn++;
     putBack();
@@ -1141,7 +1273,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     return false;
   }
 
-  return { open, edit, changes, close, key, follow: () => {
+  return { open, edit, changes, close, key, renew, alignment, alignTo, waiting: () => tries.size > 0, follow: () => {
     placeOver();
     outline();
   }, editing: () => !!editing };

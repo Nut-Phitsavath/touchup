@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.0
+
+- A control bar at the bottom of the page replaces the single button.
+- **Changes** lists everything you saved. Undo any one of them and keep the rest, or go back and forward with **Undo** and **Redo**.
+- The path of the picked element is in the bar. Click a step to pick a parent or a child.
+- Align an element to the left, centre, right, top, middle or bottom of the box it is in, in CSS or with Tailwind classes.
+- **Review in VS Code** opens Source Control with a commit message made from your changes.
+- **Tell Claude about this page** sends a note without picking an element.
+- After this update, reload every open window.
+
 ## 1.3.0
 
 - Drag an element's padding, margin, gap and size on the page. The value in your CSS, or the Tailwind class, follows, and Enter saves it.

@@ -15,6 +15,8 @@ const { findRuleLine, findText, ruleDeclarations } = require('./core');
 const { createHandler } = require('./server');
 const { readStrings, elementCode, lookupTranslation } = require('./translations');
 const { positionFromStack, stylesheetSource } = require('./sourcemap');
+const { applyEdits } = require('./edits');
+const { createHistory } = require('./history');
 
 const PLAYGROUND = path.join(__dirname, 'playground');
 const VITE = path.join(PLAYGROUND, 'node_modules/vite/dist/node/index.js');
@@ -71,7 +73,8 @@ async function harness(t, devPort) {
       if (kind === 'peek') return { translation: `key of ${pick.text}` };
       // Asked on every page load, so not recorded.
       if (kind === 'notes') return answers.notes ? answers.notes() : { notes: [] };
-      if (['inspect', 'save', 'undo', 'goto', 'keep', 'tick', 'send-notes'].includes(kind)) {
+      if (kind === 'changes') return answers.changes ? answers.changes() : { changes: [], redo: false, git: false };
+      if (['inspect', 'save', 'undo', 'redo', 'review', 'tell', 'goto', 'keep', 'tick', 'send-notes'].includes(kind)) {
         asked.push([kind, pick]);
         return answers[kind] ? answers[kind](pick) : { words: { state: 'none', places: [] } };
       }
@@ -205,6 +208,11 @@ test('picking in a real browser', { skip, timeout: 120000 }, async (t) => {
   await vite.listen();
   t.after(() => vite.close());
   const devPort = vite.httpServer.address().port;
+  // Vite hears of a write a moment later, and until then a page that opens gets the old text.
+  const putFile = (file, text) => {
+    fs.writeFileSync(file, text);
+    vite.moduleGraph.onFileChange(file);
+  };
   const { picks, errors, evaluate, until, ui, picking, open, click, key, nextPicks, hover, wheel, label, clickAt, shot, press, noteOpen, sent, fail, asked, answers, doubleClick, cdp, type, width } = await harness(t, devPort);
 
   await t.test('the picker is on when the page first opens', async () => {
@@ -799,12 +807,41 @@ test('picking in a real browser', { skip, timeout: 120000 }, async (t) => {
     for (const kind of Object.keys(answers)) delete answers[kind];
   });
 
+  // Undo, redo and the list of changes for one file, kept as the extension keeps them.
+  const keeping = (file, where) => {
+    const history = createHistory();
+    const read = () => fs.readFileSync(file, 'utf8');
+    const turn = (plan, done) => {
+      if (plan.blocked) return { blocked: true };
+      if (plan.changed) return { changed: path.basename(file) };
+      fs.writeFileSync(file, applyEdits(read(), plan.files[0].edits));
+      history.settle(plan, read);
+      return done;
+    };
+    return {
+      write(text, lines, name) {
+        const before = read();
+        let [start, end] = [0, 0];
+        while (before[start] === text[start]) start++;
+        while (end < Math.min(before.length, text.length) - start && before.at(-1 - end) === text.at(-1 - end)) end++;
+        fs.writeFileSync(file, text);
+        const edits = [{ offset: start, old: before.slice(start, before.length - end), text: text.slice(start, text.length - end) }];
+        return { saved: [where], unsaved: false, undo: history.record({ files: [{ file, before, after: text, edits }], what: { lines, name } }) };
+      },
+      answers: {
+        undo: (body) => turn(history.undo(body.undo, read), { undone: true }),
+        redo: () => turn(history.redo(read), { redone: true, saved: [where] }),
+        changes: () => ({ changes: history.list(read).map((c) => ({ id: c.id, lines: c.what.lines, where, at: 's1', name: c.what.name, blocked: c.blocked })), redo: history.canRedo(), git: true }),
+      },
+    };
+  };
+
   // Changing styles on the page. This stands in for the extension: one rule per line, and saving really writes the file.
   const SHEET = path.join(PLAYGROUND, 'src/index.css');
   const ORIGINAL = fs.readFileSync(SHEET, 'utf8');
   const styles = (extra = '') => {
     const read = () => new Map([...`${fs.readFileSync(SHEET, 'utf8')}\n${extra}`.matchAll(/^ *([^{}@\n]+?) \{ (.*?) \}/gm)].map((m) => [m[1], m[2]]));
-    const undo = [];
+    const kept = keeping(SHEET, 'src/index.css:9');
     // As in the extension, the page only gets a number for each place.
     const spots = [];
     const spot = (at) => `s${spots.push(at) - 1}`;
@@ -819,24 +856,24 @@ test('picking in a real browser', { skip, timeout: 120000 }, async (t) => {
           return [{ rule, selector, where: 'src/index.css:9', at: spot(selector), add: spot(`${selector}|+`), decls, colours: ['#ff6363', '#e8eef7', '#555555'] }];
         }),
       }),
-      save: ({ edits }) => {
+      ...kept.answers,
+      save: ({ edits, name }) => {
         let css = fs.readFileSync(SHEET, 'utf8');
-        undo.push(css);
+        const lines = [];
         for (const { spot: id, value } of edits) {
           const [selector, prop, old] = spots[id.slice(1)].split('|');
           const [from, to] = prop === '+' ? [`\n${selector} {`, `\n${selector} { ${value};`] : [`${prop}: ${old}`, `${prop}: ${value}`];
           const start = css.indexOf(`\n${selector} {`);
           css = css.slice(0, start) + css.slice(start).replace(from, () => to);
+          lines.push(prop === '+' ? { prop: value.split(':')[0], from: '', to: value.split(': ')[1] } : { prop, from: old, to: value });
         }
-        fs.writeFileSync(SHEET, css);
-        return { saved: ['src/index.css:9'], unsaved: false, undo: String(undo.length - 1) };
+        return kept.write(css, lines, name);
       },
-      undo: (body) => (fs.writeFileSync(SHEET, undo[body.undo]), { undone: true }),
       goto: () => ({}),
     });
   };
   const forget = () => {
-    if (fs.readFileSync(SHEET, 'utf8') !== ORIGINAL) fs.writeFileSync(SHEET, ORIGINAL);
+    if (fs.readFileSync(SHEET, 'utf8') !== ORIGINAL) putFile(SHEET, ORIGINAL);
     for (const kind of Object.keys(answers)) delete answers[kind];
   };
   const styleSaves = () => saves().map((edits) => edits.map(({ spot, value }) => [answers.at(spot), value]));
@@ -1139,23 +1176,22 @@ span.badge { font-size: 13px; color: #000; padding-left: 9px; word-spacing: 1px 
     const spots = [];
     const spot = (at) => `s${spots.push(at) - 1}`;
     const string = () => /className="(utility[^"]*)"/.exec(fs.readFileSync(UTILITY, 'utf8'))[1];
-    const undo = [];
+    const kept = keeping(UTILITY, 'src/components/Utility.jsx:7');
     Object.assign(answers, {
+      ...kept.answers,
       at: (id) => spots[id.slice(1)],
       inspect: () => ({ words: null, groups: [], classes: [{ where: 'src/components/Utility.jsx:7', at: spot('at'), add: spot('+'), classes: string().split(' ').map((value) => ({ value, spot: spot(value) })) }] }),
-      save: ({ edits }) => {
+      save: ({ edits, name }) => {
         const source = fs.readFileSync(UTILITY, 'utf8');
-        undo.push(source);
         let names = string().split(' ');
         for (const { spot: id, value } of edits) names = spots[id.slice(1)] === '+' ? [...names, value] : names.map((n) => (n === spots[id.slice(1)] ? value : n));
-        fs.writeFileSync(UTILITY, source.replace(string(), names.join(' ')));
-        return { saved: ['src/components/Utility.jsx:7'], unsaved: false, undo: String(undo.length - 1) };
+        const lines = edits.map(({ spot: id, value }) => ({ from: spots[id.slice(1)] === '+' ? '' : spots[id.slice(1)], to: value }));
+        return kept.write(source.replace(string(), names.join(' ')), lines, name);
       },
-      undo: (body) => (fs.writeFileSync(UTILITY, undo[body.undo]), { undone: true }),
     });
   };
   const forgetClasses = () => {
-    if (fs.readFileSync(UTILITY, 'utf8') !== UTILITY_ORIGINAL) fs.writeFileSync(UTILITY, UTILITY_ORIGINAL);
+    if (fs.readFileSync(UTILITY, 'utf8') !== UTILITY_ORIGINAL) putFile(UTILITY, UTILITY_ORIGINAL);
     for (const kind of Object.keys(answers)) delete answers[kind];
   };
   const each = (prop) => evaluate(`[...document.querySelectorAll('.utility')].map((e) => getComputedStyle(e).getPropertyValue('${prop}'))`);
@@ -1314,7 +1350,8 @@ span.badge { font-size: 13px; color: #000; padding-left: 9px; word-spacing: 1px 
   };
   const noNotes = () => Object.keys(answers).forEach((kind) => delete answers[kind]);
   const pins = () => ui(`[...r.querySelectorAll('.pin')].map((p) => p.textContent)`);
-  const notesButton = () => ui(`(() => { const b = r.getElementById('notes-open'); return b.hidden ? '' : b.innerText.replace(/\\s+/g, ' ').trim(); })()`);
+  const notesButton = () => ui(`r.getElementById('notes-open').getAttribute('aria-label')`);
+  const listOpen = (id) => ui(`r.getElementById('${id}').classList.contains('on')`);
   const only = (kind) => asked.filter(([k]) => k === kind).map(([, body]) => body);
   const tap = (sel) => ui(`(r.querySelector(${JSON.stringify(sel)}).click(), true)`);
 
@@ -1323,14 +1360,14 @@ span.badge { font-size: 13px; color: #000; padding-left: 9px; word-spacing: 1px 
     styles();
     notebook();
     await open();
-    assert.equal(await notesButton(), '');
+    assert.equal(await notesButton(), 'Notes, 0');
     await pickStyles('.header');
     await into('gap');
     await type('50px');
     await ui(`(r.getElementById('note-text').focus(), true)`);
     await type('Too tight');
     await key('Enter', 'Enter', 13, 8);
-    await until(async () => (await notesButton()) === 'Notes 1', 'the count');
+    await until(async () => (await notesButton()) === 'Notes, 1', 'the count');
     const [body] = only('keep');
     assert.equal(body.note, 'Too tight');
     assert.deepEqual(body.changes.map((c) => c.value), ['50px']);
@@ -1354,7 +1391,7 @@ span.badge { font-size: 13px; color: #000; padding-left: 9px; word-spacing: 1px 
     await until(async () => (await near()).every((d) => d <= 6), 'the pin to follow');
     await escape();
     assert.deepEqual(await pins(), []);
-    assert.equal(await notesButton(), 'Notes 5');
+    assert.equal(await notesButton(), 'Notes, 5');
   });
 
   await t.test('notes: a pin opens its note, and keeping it again changes that note', async (t) => {
@@ -1383,27 +1420,27 @@ span.badge { font-size: 13px; color: #000; padding-left: 9px; word-spacing: 1px 
     t.after(noNotes);
     notebook(['Bigger', '.card .price'], ['Gone', '.nowhere']);
     await open();
-    await until(async () => (await notesButton()) === 'Notes 2', 'the count');
+    await until(async () => (await notesButton()) === 'Notes, 2', 'the count');
     await tap('#notes-open');
     assert.deepEqual(await ui(`[...r.querySelectorAll('#notes li strong')].map((e) => e.textContent)`), ['Bigger', 'Gone']);
     await tap('#notes li:nth-child(2) .open');
     await until(() => ui(`/not on the page/.test(r.getElementById('toast').textContent)`), 'the reason');
     await tap('#notes li:nth-child(1) .tick');
-    await until(async () => (await notesButton()) === 'Notes 1', 'the count');
+    await until(async () => (await notesButton()) === 'Notes, 1', 'the count');
     assert.deepEqual(only('tick'), [{ raw: 'raw 1' }]);
     assert.deepEqual(await pins(), []);
-    assert.equal(await focused(), 'tick');
+    assert.match(await focused(), /tick/);
     await tap('#notes-send');
     await until(() => only('send-notes').length, 'the send');
-    await until(async () => (await ui(`r.getElementById('notes').style.display`)) === 'none', 'the list to close');
+    await until(async () => !(await listOpen('notes')), 'the list to close');
     await tap('#notes-open');
     await escape();
-    assert.equal(await ui(`r.getElementById('notes').style.display`), 'none');
+    assert.equal(await listOpen('notes'), false);
     assert.equal(await focused(), 'notes-open');
     await tap('#notes-open');
     await tap('#notes li .tick');
-    await until(async () => (await notesButton()) === '', 'no notes left');
-    assert.equal(await ui(`r.getElementById('notes').style.display`), 'none');
+    await until(async () => (await notesButton()) === 'Notes, 0', 'no notes left');
+    assert.match(await ui(`r.getElementById('notes').textContent`), /None\. Pick an element, type a note and press Keep/);
   });
 
   await t.test('notes: a note that could not be kept stays in the box', async (t) => {
@@ -1426,12 +1463,227 @@ span.badge { font-size: 13px; color: #000; padding-left: 9px; word-spacing: 1px 
     for (const w of [375, 768, 1280]) {
       await width(w);
       await open();
-      await until(async () => (await notesButton()) === 'Notes 14', 'the count');
+      await until(async () => (await notesButton()) === 'Notes, 14', 'the count');
       await tap('#notes-open');
       const [list, count, toggle] = await ui(`['notes', 'notes-open', 'toggle'].map((id) => { const b = r.getElementById(id).getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom }; })`);
       const what = `${w} ${JSON.stringify([list, count, toggle])}`;
       for (const b of [list, count, toggle]) assert.ok(b.left >= 0 && b.right <= w && b.top >= 0 && b.bottom <= 640, what);
-      assert.ok(count.right <= toggle.left && list.bottom <= toggle.top && count.top === toggle.top, what);
+      assert.ok(toggle.right <= count.left && list.bottom <= toggle.top && count.top === toggle.top, what);
+    }
+  });
+
+  // The bar.
+  const has = (selector) => ui(`!!r.querySelector(${JSON.stringify(selector)})`);
+  const changed = () => ui(`[...r.querySelectorAll('#changes li')].map((li) => [...li.querySelectorAll('code')].map((c) => c.textContent).join(' & ') + (li.classList.contains('off') ? ' (later)' : ''))`);
+  const changesCount = () => ui(`+r.querySelector('#changes-open .count').textContent`);
+  const toastText = () => ui(`r.getElementById('toast').textContent`);
+  const css = () => fs.readFileSync(SHEET, 'utf8');
+  const change = async (prop, value) => {
+    const n = await changesCount();
+    await into(prop);
+    await type(value);
+    await enter();
+    await until(async () => (await changesCount()) === n + 1, 'the change to be listed');
+  };
+
+  await t.test('bar: every change is listed, the middle one can be undone, and brought back, also after a reload', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    await pickStyles('.header');
+    await change('gap', '50px');
+    await change('padding', '20px 24px');
+    await change('border-bottom', '3px solid #ddd');
+    assert.equal(asked.filter(([k]) => k === 'save')[0][1].name, 'header.header');
+    const all = css();
+    await tap('#changes-open');
+    assert.deepEqual(await changed(), ['border-bottom 1px solid #ddd → 3px solid #ddd', 'padding 12px 24px → 20px 24px', 'gap 24px → 50px']);
+    assert.match(await ui(`r.querySelector('#changes li').textContent`), /src\/index\.css:9 header\.header/);
+    await tap('#changes li:nth-child(2) .undo');
+    await until(async () => (await computed('.header', 'padding-top')) === '12px', 'the page to follow');
+    assert.equal(css(), all.replace('padding: 20px 24px', 'padding: 12px 24px'));
+    assert.deepEqual([await computed('.header', 'gap'), await computed('.header', 'border-bottom-width')], ['50px', '3px']);
+    await until(async () => (await changed()).length === 2, 'the list to follow');
+    // The box shows what is there now.
+    await until(async () => (await rows()).includes('padding: 12px 24px'), 'the box to follow');
+    await open({ fresh: false });
+    await until(async () => (await changesCount()) === 2, 'the list after a reload');
+    await tap('#redo');
+    await until(async () => (await computed('.header', 'padding-top')) === '20px', 'the redo');
+    assert.equal(css(), all);
+    for (const left of [2, 1, 0]) {
+      await tap('#undo');
+      await until(async () => (await changesCount()) === left, `${left} left`);
+    }
+    assert.equal(css(), ORIGINAL);
+    assert.deepEqual(await ui(`['undo', 'redo'].map((id) => r.getElementById(id).getAttribute('aria-disabled'))`), ['true', 'false']);
+    await tap('#changes-open');
+    assert.match(await ui(`r.getElementById('changes').textContent`), /Nothing yet/);
+  });
+
+  await t.test('bar: a value changed twice goes back step by step, and a refused undo says why in red', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    await pickStyles('.header');
+    await change('gap', '50px');
+    await change('gap', '60px');
+    await tap('#changes-open');
+    assert.deepEqual(await changed(), ['gap 50px → 60px', 'gap 24px → 50px (later)']);
+    assert.equal(await ui(`r.querySelector('#changes li:nth-child(2) .undo').disabled`), true);
+    fs.writeFileSync(SHEET, css().replace('gap: 60px', 'gap: 61px'));
+    await tap('#changes li .undo');
+    await until(async () => /index\.css was changed there after that\. Use Cmd\+Z in the file\./.test(await toastText()), 'the reason');
+    assert.equal(await ui(`r.getElementById('toast').className`), 'error');
+    assert.match(css(), /gap: 61px/);
+  });
+
+  await t.test('bar: Review opens Source Control and says whose message is there', async (t) => {
+    t.after(forget);
+    styles();
+    let kept = false;
+    answers.review = () => ({ git: true, kept });
+    await open();
+    await pickStyles('.header');
+    await change('gap', '50px');
+    await tap('#changes-open');
+    assert.match(await ui(`r.querySelector('#changes .foot').textContent`), /Not committed yet/);
+    await tap('#review');
+    await until(async () => /with the commit message filled in/.test(await toastText()), 'the answer');
+    kept = true;
+    await tap('#review');
+    await until(async () => /Your own commit message was left as it is/.test(await toastText()), 'the other answer');
+  });
+
+  await t.test('bar: a word about the page goes to Claude with its address, and the app hears nothing of the typing', async (t) => {
+    t.after(noNotes);
+    answers.tell = () => ({ pasted: true });
+    await open();
+    await escape();
+    await evaluate(`(window.heard = [], addEventListener('keydown', (e) => window.heard.push(e.key)), document.addEventListener('keyup', (e) => window.heard.push(e.key)), true)`);
+    await clickAt(await ui(`(() => { const b = r.getElementById('say-text').getBoundingClientRect(); return { x: b.left + 20, y: b.top + 10 }; })()`));
+    await key('a', 'KeyA', 65);
+    await type('The page is too wide');
+    await key('Enter', 'Enter', 13);
+    await cdp('Input.dispatchKeyEvent', { type: 'char', key: 'Enter', text: '\r' });
+    await until(() => only('tell').length, 'the note');
+    assert.match(only('tell')[0].note, /The page is too wide$/);
+    assert.match(only('tell')[0].url, /^http:\/\/localhost:\d+\/$/);
+    await until(async () => /Added to Claude’s input/.test(await toastText()), 'the answer');
+    assert.equal(await ui(`r.getElementById('say-text').value`), '');
+    assert.deepEqual(await evaluate('window.heard'), []);
+    answers.tell = () => { throw new Error('no Claude here'); };
+    await type('Again');
+    await ui(`(r.getElementById('say').requestSubmit(), true)`);
+    await until(async () => /no Claude here/.test(await toastText()), 'the error');
+    assert.equal(await ui(`r.getElementById('say-text').value`), 'Again');
+  });
+
+  await t.test('bar: nothing on it moves when an element is picked, tried or saved, and lists leave the page where it was', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    const places = () => ui(`JSON.stringify([...r.querySelectorAll('#main > button')].filter((b) => b.offsetWidth).map((b) => { const { left, top, width } = b.getBoundingClientRect(); return [b.id, left, top, width]; }))`);
+    const start = await places();
+    await pickStyles('.header');
+    assert.equal(await places(), start, 'picked');
+    await into('gap');
+    await type('50px');
+    assert.equal(await places(), start, 'tried');
+    await enter();
+    await until(async () => (await changesCount()) === 1, 'the save');
+    assert.equal(await places(), start, 'saved');
+    await escape();
+    await evaluate('scrollTo(0, 200)');
+    for (const id of ['changes', 'notes', 'more']) {
+      await tap(`#${id}-open`);
+      assert.equal(await listOpen(id), true);
+      await tap(`#${id}-open`);
+      assert.equal(await listOpen(id), false);
+      await tap(`#${id}-open`);
+      await escape();
+      assert.equal(await listOpen(id), false);
+      assert.equal(await focused(), `${id}-open`);
+      assert.equal(await evaluate('scrollY'), 200, id);
+    }
+  });
+
+  await t.test('bar: it hides and comes back, and the handles can be switched off', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    await pickStyles('.header');
+    const handles = () => ui(`[...r.querySelectorAll('.handle')].filter((h) => h.offsetWidth).length`);
+    assert.ok((await handles()) > 0);
+    await tap('#more-open');
+    await tap('#handles-on');
+    assert.equal(await handles(), 0);
+    await tap('#handles-on');
+    assert.ok((await handles()) > 0);
+    const visible = () => ui(`[...r.querySelectorAll('#bar, #note, .mark, .handle, #back')].filter((e) => e.getClientRects().length).map((e) => e.id || e.className)`);
+    await tap('#hide');
+    assert.deepEqual(await visible(), ['back']);
+    await tap('#back');
+    assert.ok((await visible()).includes('note'), 'what was picked is still there');
+    await key('H', 'KeyH', 72, ALT | SHIFT);
+    assert.deepEqual(await visible(), ['back']);
+    await key('H', 'KeyH', 72, ALT | SHIFT);
+    assert.ok((await visible()).includes('bar'));
+    await key('H', 'KeyH', 72, ALT | SHIFT);
+    await key('X', 'KeyX', 88, ALT | SHIFT);
+    assert.ok((await visible()).includes('bar'));
+    assert.equal(await picking(), true);
+  });
+
+  await t.test('bar: its lists work while the app has a modal dialog open', async (t) => {
+    t.after(noNotes);
+    await open();
+    await escape();
+    await evaluate(`(document.body.insertAdjacentHTML('beforeend', '<dialog id="dlg"><p>In a dialog</p></dialog>'), document.getElementById('dlg').showModal(), true)`);
+    const at = (id) => ui(`(() => { const b = r.getElementById('${id}').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+    await clickAt(await at('more-open'));
+    assert.equal(await listOpen('more'), true);
+    await clickAt(await at('more-open'));
+    assert.equal(await listOpen('more'), false);
+    assert.equal(await evaluate(`document.getElementById('dlg').open`), true);
+    await evaluate(`(document.getElementById('dlg').remove(), true)`);
+    await until(() => has('#toggle'), 'the bar after the dialog is gone');
+  });
+
+  await t.test('bar: it fits a phone, a tablet and a desktop, and the box keeps clear of it', async (t) => {
+    t.after(forget);
+    t.after(() => width(1280));
+    for (const w of [320, 375, 768, 1280]) {
+      styles();
+      await width(w);
+      await open();
+      await pickStyles('.header');
+      await change('gap', '50px');
+      const boxOf = (sel) => ui(`(() => { const b = r.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom }; })()`);
+      const [box, shell] = [await boxOf('#note'), await boxOf('#shell')];
+      assert.ok(shell.left >= 0 && shell.right <= w && shell.bottom <= 640, `${w} ${JSON.stringify(shell)}`);
+      assert.ok(box.bottom <= shell.top && box.top >= 0, `${w} ${JSON.stringify([box, shell])}`);
+      const cut = await ui(`[...r.querySelectorAll('#main > *')].filter((b) => b.offsetWidth && (b.getBoundingClientRect().right > ${shell.right} || b.scrollWidth > b.clientWidth + 1)).map((b) => b.id)`);
+      assert.deepEqual(cut, [], `${w}`);
+      for (const id of ['changes', 'notes', 'more']) {
+        await tap(`#${id}-open`);
+        const list = await boxOf(`#${id}`);
+        assert.ok(list.left >= 0 && list.right <= w && list.top >= 0 && list.bottom <= shell.top, `${w} ${id} ${JSON.stringify(list)}`);
+        if (w < 480) {
+          const small = await ui(`[...r.querySelectorAll('#main > button, #${id} button')].filter((b) => b.offsetWidth && (b.offsetHeight < 44 || b.offsetWidth < (${w} < 360 ? 38 : 44))).map((b) => b.id || b.className)`);
+          assert.deepEqual(small, [], id);
+          assert.equal(await ui(`getComputedStyle(r.getElementById('note')).visibility`), 'hidden');
+        }
+        await tap(`#${id}-open`);
+      }
+      if (w < 480) {
+        await tap('#say-open');
+        const say = await boxOf('#say');
+        assert.ok(say.left >= 0 && say.right <= w && say.bottom <= shell.top, JSON.stringify(say));
+        assert.equal(await focused(), 'say-text');
+      }
+      forget();
+      await sleep(300);
     }
   });
 
@@ -1455,6 +1707,173 @@ span.badge { font-size: 13px; color: #000; padding-left: 9px; word-spacing: 1px 
     await frame();
   };
   const pressIn = (text) => ui(`([...r.querySelectorAll('#fix button')].find((b) => b.textContent.startsWith(${JSON.stringify(text)})).click(), true)`);
+
+  // The blocks around the element, and aligning. The elements are put in the page, and the answers say what stands in the code.
+  const crumbs = () => ui(`[...r.querySelectorAll('.crumb')].map((b) => b.textContent + (b.getAttribute('aria-current') ? '*' : '') + (b.classList.contains('in') ? '~' : ''))`);
+  const crumb = (n, what = 'click()') => ui(`(r.querySelectorAll('.crumb')[${n}].${what}, true)`);
+  const UTILITIES = `.p-2 { padding: 8px; } .flex { display: flex; } .flex-col { flex-direction: column; } .grid { display: grid; } .justify-self-center { justify-self: center; } .mx-auto { margin-left: auto; margin-right: auto; } .w-fit { width: fit-content; } .justify-between { justify-content: space-between; }`;
+  // html: the block to align has the id t. rules: plain CSS, one rule per line; without them it has Tailwind's classes.
+  const stage = async (t, html, rules) => {
+    t.after(noNotes);
+    const spots = [];
+    const spot = (at) => `s${spots.push(at) - 1}`;
+    Object.assign(answers, {
+      at: (id) => spots[id.slice(1)],
+      inspect: ({ classes, cascade }) => (rules
+        ? { words: null, groups: cascade.flatMap(({ selector }, rule) => {
+          const body = new RegExp(`^${selector.replace(/[.*]/g, '\\$&')} \\{ (.*) \\}$`, 'm').exec(rules)?.[1];
+          return body === undefined ? [] : [{ rule, selector, where: 'src/a.css:1', at: spot(selector), add: spot(`${selector}|+`), decls: body.split(';').filter((d) => d.trim()).map((d) => d.trim().split(/:\s*/)).map(([prop, value]) => ({ prop, value, spot: spot(`${selector}|${prop}`) })) }];
+        }) }
+        : { words: null, groups: [], classes: [{ where: 'src/A.jsx:3', at: spot('at'), add: spot('+'), classes: classes.split(/\s+/).filter(Boolean).map((value) => ({ value, spot: spot(value) })) }] }),
+      save: () => ({ saved: ['src/A.jsx:3'], unsaved: false, undo: 'u1' }),
+    });
+    await open();
+    await evaluate(`(() => {
+      document.getElementById('stage')?.remove();
+      document.body.insertAdjacentHTML('afterbegin', ${JSON.stringify(`<div id="stage" style="position:relative;z-index:9;background:#fff;color:#000;width:600px">${html}</div>`)});
+      const s = document.createElement('style');
+      s.dataset.viteDevId = '/x/a.css';
+      s.textContent = ${JSON.stringify(rules || UTILITIES)};
+      document.head.append(s);
+      scrollTo(0, 0);
+      return true;
+    })()`);
+    // Over the block itself: ↑ leaves what is inside it.
+    await clickAt(await evaluate(`(() => { const r = document.getElementById('t').getBoundingClientRect(); return { x: r.left + 2, y: r.top + 2 }; })()`));
+    await until(async () => (await rows())?.length, 'the rows');
+    assert.match((await crumbs()).at(-1), /\*$/);
+  };
+  const alignTo = async (which) => {
+    await tap(`[data-al="${which}"]`);
+    await frame();
+  };
+  const alignSaves = () => asked.filter(([k]) => k === 'save').map(([, { edits }]) => edits.map(({ spot, value, off }) => [answers.at(spot), off ? 'off' : value]));
+  const alignState = () => ui(`[...r.querySelectorAll('[data-al]')].filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.dataset.al)`);
+  const ROWS = '<p style="margin:0;width:90px">One</p><p style="margin:0;width:140px">Two</p><p style="margin:0;width:60px">Three</p>';
+  const ALIGN = [
+    // what, around it, its classes, what is in it, button, new classes, new CSS
+    ['text', '', 'p-2', 'Some words', 'x-center', ['text-center'], ['text-align: center']],
+    ['a column with room, up and down', '', 'p-2 flex flex-col" style="height:180px', ROWS, 'y-center', ['justify-center'], ['justify-content: center']],
+    ['a row with room, sideways', '', 'p-2 flex', ROWS, 'x-end', ['justify-end'], ['justify-content: flex-end']],
+    ['in a grid, sideways', 'display:grid', 'p-2', ROWS, 'x-center', ['justify-self-center'], ['justify-self: center']],
+    ['in a grid, up and down', 'display:grid;height:200px', 'p-2', ROWS, 'y-end', ['self-end'], ['align-self: end']],
+    ['in a row, sideways', 'display:flex', 'p-2', ROWS, 'x-end', ['ml-auto'], ['margin-left: auto']],
+    ['in a row, up and down', 'display:flex;height:200px', 'p-2', ROWS, 'y-center', ['self-center'], ['align-self: center']],
+    ['in a column, sideways', 'display:flex;flex-direction:column', 'p-2', ROWS, 'x-center', ['self-center'], ['align-self: center']],
+    ['in a column, up and down', 'display:flex;flex-direction:column;height:300px', 'p-2', ROWS, 'y-end', ['mt-auto'], ['margin-top: auto']],
+    ['in a plain block', '', 'p-2', ROWS, 'x-center', ['w-fit', 'mx-auto'], ['width: fit-content', 'margin-left: auto', 'margin-right: auto']],
+  ];
+  for (const plainCss of [false, true]) {
+    await t.test(`align: every layout has its own way, in ${plainCss ? 'plain CSS' : 'Tailwind'}`, async (t) => {
+      for (const [what, around, classes, inside, which, names, decls] of ALIGN) {
+        const own = plainCss ? `.t { padding: 8px;${/flex/.test(classes) ? ' display: flex;' : ''}${/flex-col/.test(classes) ? ' flex-direction: column;' : ''} }` : undefined;
+        const style = classes.split('" ')[1];
+        await stage(t, `<div style="${around}"><div id="t" class="${plainCss ? `t${style ? `" ${style}` : ''}` : classes}">${inside}</div></div>`, own);
+        const box = (sel) => evaluate(`(() => { const e = document.querySelector('${sel}'); const g = document.createRange(); g.selectNodeContents(e); const r = g.getBoundingClientRect(); return [r.left, r.top]; })()`);
+        const lefts = () => evaluate(`[...document.querySelectorAll('#t > p')].map((e) => e.getBoundingClientRect().left)`);
+        const before = await box('#t');
+        await alignTo(which);
+        await until(() => alignSaves().length, `${what}: the save. ${await toastText()}`);
+        assert.deepEqual(alignSaves(), [(plainCss ? decls : names).map((v) => [plainCss ? '.t|+' : '+', v])], what);
+        await until(async () => /Saved in/.test(await fixText()), `${what}: the answer`);
+        const after = await box('#t');
+        assert.ok(after[which[0] === 'x' ? 0 : 1] > before[which[0] === 'x' ? 0 : 1] + 5, `${what}: ${before} to ${after}`);
+        if (!/a row with room/.test(what) && inside === ROWS) assert.equal(new Set(await lefts()).size, 1, `${what}: the rows stay in line`);
+      }
+    });
+  }
+
+  await t.test('align: the button in force is lit, moves to the other side in place, and pressed again it is taken off', async (t) => {
+    await stage(t, `<div style="display:grid"><div id="t" class="p-2 justify-self-center">${ROWS}</div></div>`);
+    assert.deepEqual(await alignState(), ['x-center']);
+    await alignTo('x-end');
+    await until(() => alignSaves().length === 1, 'the save');
+    assert.deepEqual(alignSaves()[0], [['justify-self-center', 'justify-self-end']]);
+    await stage(t, `<div style="display:grid"><div id="t" class="p-2 justify-self-center">${ROWS}</div></div>`);
+    await alignTo('x-center');
+    await until(() => alignSaves().length === 1, 'the save');
+    assert.deepEqual(alignSaves()[0], [['justify-self-center', 'off']]);
+    await until(async () => !(await alignState()).length, 'no button lit');
+    await stage(t, `<div><div id="t" class="t">${ROWS}</div></div>`, '.t { padding: 8px; width: fit-content; margin: 4px auto; }');
+    assert.deepEqual(await alignState(), ['x-center']);
+    await alignTo('x-end');
+    await until(() => alignSaves().length === 1, 'the save');
+    assert.deepEqual(alignSaves()[0], [['.t|margin', '4px 0 4px auto']]);
+  });
+
+  await t.test('align: nothing is saved when nothing would move, or rows would get out of line', async (t) => {
+    await stage(t, `<div style="display:flex"><div id="t" class="p-2" style="flex:1">${ROWS}</div></div>`);
+    await alignTo('x-center');
+    await until(async () => /Nothing to move: it already fills this space, or is already there\./.test(await toastText()), 'the reason');
+    const row = (w) => `<div class="p-2"${w === 90 ? ' id="t"' : ''}><p style="margin:0;width:${w}px">Row</p></div>`;
+    await stage(t, `<div>${[90, 140, 60].map(row).join('')}</div>`);
+    const html = () => evaluate(`document.getElementById('stage').innerHTML`);
+    const before = await html();
+    await alignTo('x-center');
+    await until(async () => /out of line/.test(await toastText()), 'the other reason');
+    assert.deepEqual(alignSaves(), []);
+    assert.equal(await html(), before, 'measuring leaves no trace');
+  });
+
+  await t.test('align: what others share is shown first, and the box asks', async (t) => {
+    const card = (id) => `<div class="p-2"${id}><p style="margin:0;width:60px">Card</p></div>`;
+    await stage(t, `<div style="display:grid;grid-template-columns:1fr 1fr 1fr">${card(' id="t"')}${card('')}${card('')}</div>`);
+    await alignTo('x-center');
+    await until(async () => /Changes all 3 on this page/.test(await fixText()), 'the question');
+    assert.deepEqual(alignSaves(), []);
+    assert.deepEqual(await alignState(), ['x-center']);
+    assert.equal(await evaluate(`[...document.querySelectorAll('#stage .p-2')].every((e) => getComputedStyle(e).justifySelf === 'center')`), true);
+    await pressIn('Save for all 3');
+    await until(() => alignSaves().length, 'the save');
+    assert.deepEqual(alignSaves(), [[['+', 'justify-self-center']]]);
+  });
+
+  await t.test('align: with only a rule for the whole page the buttons are off and say why', async (t) => {
+    await stage(t, `<div style="display:grid"><div id="t" style="padding:8px">${ROWS}</div></div>`, '* { margin: 0; }');
+    const lefts = () => evaluate(`JSON.stringify([...document.querySelectorAll('body *')].slice(0, 80).map((e) => e.getBoundingClientRect().left))`);
+    const before = await lefts();
+    assert.equal(await ui(`[...r.querySelectorAll('[data-al]')].every((b) => b.getAttribute('aria-disabled') === 'true')`), true);
+    await alignTo('x-center');
+    await until(async () => /no class or rule of its own/i.test(await toastText()), 'the reason');
+    assert.equal(await lefts(), before);
+    assert.deepEqual(alignSaves(), []);
+  });
+
+  await t.test('align: the path names the blocks around, and steps out and back in', async (t) => {
+    t.after(forget);
+    styles();
+    await open();
+    await pickStyles('.card .price');
+    assert.deepEqual((await crumbs()).slice(-3).map((c) => c.replace(/×\d+/, '')), ['div.grid', 'article.card', 'p.price*']);
+    await until(async () => (await crumbs()).slice(-2).every((c) => /×\d/.test(c)), 'how many come from the line');
+    const n = (await crumbs()).length;
+    // Resting on one outlines it.
+    await crumb(n - 2, `dispatchEvent(new PointerEvent('pointerenter'))`);
+    assert.equal(await ui(`getComputedStyle(r.getElementById('box')).display`), 'block');
+    assert.match(await label(), /^article\.card/);
+    await crumb(n - 2, `dispatchEvent(new PointerEvent('pointerleave'))`);
+    assert.equal(await ui(`getComputedStyle(r.getElementById('box')).display`), 'none');
+    await crumb(n - 2);
+    await until(async () => /article/.test(await ui(`r.getElementById('chips').textContent`)), 'the block');
+    assert.match((await crumbs()).at(-1), /^p\.price.*~$/);
+    assert.match((await crumbs()).at(-2), /^article\.card.*\*$/);
+    await crumb(n - 1);
+    await until(async () => /p\.price/.test(await ui(`r.getElementById('chips').textContent`)), 'back in');
+  });
+
+  await t.test('align: on a phone the six buttons open above the bar, and the picked block stays in view in a long path', async (t) => {
+    t.after(() => width(1280));
+    await width(375);
+    await stage(t, `<div class="one"><div class="two"><div class="three"><div class="four"><div style="display:grid"><div id="t" class="p-2">${ROWS}</div></div></div></div></div></div>`);
+    const inView = () => ui(`(() => { const t = r.querySelector('.trail').getBoundingClientRect(); const c = r.querySelector('.crumb[aria-current]').getBoundingClientRect(); return c.left >= t.left - 1 && c.right <= t.right + 1; })()`);
+    assert.equal(await inView(), true);
+    assert.equal(await ui(`r.getElementById('aligns').getClientRects().length`), 0);
+    await tap('#align-open');
+    const size = await ui(`[...r.querySelectorAll('[data-al]')].map((b) => { const c = b.getBoundingClientRect(); return [c.width >= 44 && c.height >= 44 && c.left >= 0 && c.right <= 375, c.bottom <= r.getElementById('shell').getBoundingClientRect().top]; })`);
+    assert.deepEqual(size.flat().filter((ok) => !ok), []);
+    await alignTo('x-center');
+    await until(() => alignSaves().length, 'the save');
+  });
 
   await t.test('spacing: dragging a padding moves the sides that share its number, and Enter saves it', async (t) => {
     t.after(forget);
@@ -1765,7 +2184,7 @@ span.badge { font-size: 13px; color: #000; padding-left: 9px; word-spacing: 1px 
   });
 
   // A reset sets the margin of every element, and pulling at one must not move the page.
-  const reset = () => fs.writeFileSync(SHEET, ORIGINAL.replace('* { box-sizing: border-box; }', '* { box-sizing: border-box; margin: 0; padding: 0; }'));
+  const reset = () => putFile(SHEET, ORIGINAL.replace('* { box-sizing: border-box; }', '* { box-sizing: border-box; margin: 0; padding: 0; }'));
   await t.test('spacing: a reset for the whole page is not what a drag changes', async (t) => {
     t.after(forget);
     reset();

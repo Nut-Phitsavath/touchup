@@ -91,8 +91,30 @@ test('a window still running an older version of the extension is never the targ
 
 test('saving and undoing from another website never reach the editor', async (t) => {
   const { runs, post } = await setup(t);
-  for (const path of ['/inspect', '/save', '/undo', '/goto']) assert.equal((await post(path, { Origin: 'https://evil.example' })).status, 403);
+  for (const path of ['/inspect', '/save', '/undo', '/redo', '/changes', '/review', '/tell', '/goto']) assert.equal((await post(path, { Origin: 'https://evil.example' })).status, 403);
   assert.equal(runs.length, 0);
+});
+
+test('a save may name its element and property, an undo only a change', async (t) => {
+  const { runs, port } = await setup(t);
+  const send = (path, body) => fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', headers: { Origin: 'http://localhost:5300' }, body: JSON.stringify(body) });
+  const edits = [{ spot: 's1', value: 'px-6', prop: 'padding-left' }];
+  assert.equal((await send('/save', { edits, name: 'button "Pay"' })).status, 200);
+  assert.deepEqual(runs[0].pick, { edits, name: 'button "Pay"' });
+  await send('/save', { edits: [{ spot: 's1', value: 'x', off: true }, { spot: 's2', value: 'x', off: 'yes' }] });
+  assert.deepEqual(runs.pop().pick, { edits: [{ spot: 's1', value: '', off: true }, { spot: 's2', value: 'x' }] });
+  for (const bad of [{ edits, name: 'x'.repeat(81) }, { edits, name: 'a\nb' }, { edits, name: 5 }, { edits: [{ ...edits[0], prop: 'a;b' }] }]) assert.equal((await send('/save', bad)).status, 400);
+  for (const bad of [{}, { undo: 5 }, { undo: '__proto__' }]) assert.equal((await send('/undo', bad)).status, 400);
+  assert.equal(runs.length, 1);
+});
+
+test('a note about the page has words and the address of a local page', async (t) => {
+  const { runs, port } = await setup(t);
+  const tell = (body) => fetch(`http://127.0.0.1:${port}/tell`, { method: 'POST', headers: { Origin: 'http://localhost:5300' }, body: JSON.stringify(body) });
+  assert.equal((await tell({ note: ' the menu\nis too wide ', url: 'http://localhost:7473/menu?x=1' })).status, 200);
+  assert.deepEqual(runs[0].pick, { note: 'the menu is too wide', url: 'http://localhost:7473/menu?x=1' });
+  for (const bad of [{}, { note: '  ', url: 'http://localhost:1/' }, { note: 'x', url: 'https://evil.example/' }, { note: 'x', url: 'file:///etc/hosts' }, { note: 'x' }]) assert.equal((await tell(bad)).status, 400);
+  assert.equal(runs.length, 1);
 });
 
 test('a page saves by id and never gets to name a file', async (t) => {

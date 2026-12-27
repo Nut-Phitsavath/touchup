@@ -45,7 +45,9 @@ let mentioned = [];
 let clipboard = 'mine';
 let executed = () => {};
 let messages = [];
+let git; // what VS Code's Git extension would export
 const vscode = {
+  extensions: { getExtension: (id) => (id === 'vscode.git' && git ? { isActive: true, exports: git } : undefined) },
   Uri: { file: uri, parse: (s) => s },
   Position: class { constructor(line, character) { Object.assign(this, { line, character }); } translate(l, c) { return new vscode.Position(this.line + l, this.character + c); } },
   Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
@@ -266,15 +268,10 @@ const inShop = (line, column, text) => ({ ...pick, text, components: ['Shop'], s
 // The files as they were, then what the box would show for the element.
 const wordsOf = async (p) => {
   unsaved.clear();
-  for (const [f, text] of Object.entries(TEXTS)) if (disk(f) !== text) await run('undo', { undo: lastUndo });
+  for (const c of (await run('changes', {})).changes) await run('undo', { undo: c.id });
   return (await run('inspect', p)).words;
 };
-let lastUndo;
-const saveAll = async (...edits) => {
-  const r = await run('save', { edits: edits.map(([spot, value]) => ({ spot, value })) });
-  if (r.undo) lastUndo = r.undo;
-  return r;
-};
+const saveAll = (...edits) => run('save', { edits: edits.map(([spot, value]) => ({ spot, value })) });
 
 test('translated words come with every language, and saving writes both files lines in one go', async () => {
   const words = await wordsOf(translated(1, 'ຍົກເລີກ'));
@@ -344,13 +341,169 @@ test('a file with unsaved typing is edited but left unsaved', async () => {
   unsaved.clear();
 });
 
-test('undo refuses once something was typed after the save', async () => {
+test('undo keeps what was typed elsewhere, and refuses once the spot itself was changed', async () => {
   const { places } = await wordsOf(inShop(2, 11, 'Latte'));
   const r = await saveAll([places[1].spot, 'Tea']);
-  unsaved.set(menu, disk(menu) + '// more');
+  unsaved.set(menu, disk(menu).replace('Tea', 'Te'));
   assert.deepEqual(await run('undo', { undo: r.undo }), { changed: 'menu.js' });
-  unsaved.clear();
+  assert.equal(unsaved.get(menu), MENU.replace('Latte', 'Te'));
+  unsaved.set(menu, '// top\n' + disk(menu) + '// more');
   assert.deepEqual(await run('undo', { undo: r.undo }), { undone: true });
+  // Unsaved typing is the user's to save.
+  assert.equal(unsaved.get(menu), '// top\n' + MENU + '// more');
+  assert.match(disk(menu), /Tea/);
+  fs.writeFileSync(menu, MENU);
+  unsaved.clear();
+});
+
+test('every save is a change of its own: listed, undone in any order, and brought back', async () => {
+  const [pay, row] = await groupsOf(['.pay', 0, 2], ['.row button']);
+  const valueOf = (group, prop) => group.decls.find((d) => d.prop === prop).spot;
+  const name = 'button "Pay"';
+  const save = async (...edits) => run('save', { edits: edits.map(([spot, value, prop]) => ({ spot, value, prop })), name });
+  const first = await save([valueOf(pay, 'color'), '#000']);
+  const middle = await save([valueOf(row, 'min-height'), '60px'], [row.add, 'gap: 4px']);
+  const again = (await run('inspect', styled(['.pay', 0, 2], ['.row button']))).groups[1];
+  const last = await save([valueOf(again, 'color'), 'red']);
+  const { changes, redo } = await run('changes', {});
+  assert.equal(redo, false);
+  assert.deepEqual(changes.map((c) => [c.id, c.where, c.name, c.blocked, c.lines]), [
+    [last.undo, 'shop.css:5', name, false, [{ prop: 'color', from: 'var(--ink)', to: 'red' }]],
+    [middle.undo, 'shop.css:5', name, false, [{ prop: 'min-height', from: '52px', to: '60px' }, { prop: 'gap', from: '', to: '4px' }]],
+    [first.undo, 'shop.css:2', name, false, [{ prop: 'color', from: '#FFF', to: '#000' }]],
+  ]);
+  assert.match(changes[0].at, /^s\d+$/);
+  const all = disk(sheet);
+  assert.deepEqual(await run('undo', { undo: middle.undo }), { undone: true });
+  assert.equal(disk(sheet), SHEET.replace('#FFF', '#000').replace('var(--ink)', 'red'));
+  assert.equal((await run('changes', {})).redo, true);
+  assert.deepEqual(await run('redo', {}), { redone: true, saved: ['shop.css:5'] });
+  assert.equal(disk(sheet), all);
+  for (const id of [first, last, middle]) assert.deepEqual(await run('undo', { undo: id.undo }), { undone: true });
+  assert.equal(disk(sheet), SHEET);
+  assert.deepEqual((await run('changes', {})).changes, []);
+});
+
+test('a value can be taken off, declaration and all, but only when asked for', async () => {
+  const [pay] = await groupsOf(['.pay', 0, 2]);
+  await assert.rejects(saveAll([pay.decls[0].spot, '']), /empty/);
+  await assert.rejects(run('save', { edits: [{ spot: pay.add, value: '', off: true }] }), /taken off/);
+  const r = await run('save', { edits: [{ spot: pay.decls[0].spot, value: '', off: true }] });
+  assert.equal(disk(sheet), SHEET.replace('\n  color: #FFF;', ''));
+  assert.deepEqual((await run('changes', {})).changes[0].lines, [{ prop: 'color', from: '#FFF', to: '' }]);
+  await run('undo', { undo: r.undo });
+  assert.equal(disk(sheet), SHEET);
+});
+
+test('a value changed twice: the first change waits for the second', async () => {
+  const [pay] = await groupsOf(['.pay', 0, 2]);
+  const one = await saveAll([pay.decls[0].spot, '#111']);
+  const [again] = (await run('inspect', styled(['.pay', 0, 2]))).groups;
+  const two = await saveAll([again.decls[0].spot, '#222']);
+  assert.deepEqual(await run('undo', { undo: one.undo }), { blocked: true });
+  assert.deepEqual((await run('changes', {})).changes.map((c) => c.blocked), [false, true]);
+  assert.equal(disk(sheet), SHEET.replace('#FFF', '#222'));
+  await run('undo', { undo: two.undo });
+  assert.deepEqual(await run('undo', { undo: one.undo }), { undone: true });
+  assert.equal(disk(sheet), SHEET);
+});
+
+// A stand-in for Git in VS Code: one repository for each folder or file given.
+function gitWith(...roots) {
+  const repositories = roots.map((root) => {
+    const listeners = [];
+    const repo = {
+      root,
+      rootUri: uri(root),
+      inputBox: { value: '' },
+      state: { HEAD: { commit: 'one' }, workingTreeChanges: [], indexChanges: [], mergeChanges: [], onDidChange: (f) => (listeners.push(f), disposable()) },
+      commit(...left) {
+        repo.state.HEAD = { commit: `${repo.state.HEAD.commit}+` };
+        repo.state.workingTreeChanges = left.map((f) => ({ uri: uri(f) }));
+        for (const f of listeners) f();
+      },
+    };
+    return repo;
+  });
+  git = { enabled: true, getAPI: () => ({ getRepository(u) {
+    const repo = repositories.find((r) => u.fsPath.startsWith(r.root));
+    return repo ? { ...repo } : null; // VS Code's Git answers with a new object each time
+  } }) };
+  return repositories;
+}
+
+const twoFiles = async () => {
+  const { places } = await wordsOf(inShop(2, 11, 'Latte'));
+  await saveAll([places[1].spot, 'Tea']);
+  const [pay] = (await run('inspect', styled(['.pay', 0, 2]))).groups;
+  await saveAll([pay.decls[0].spot, '#000']);
+};
+
+test('review fills in an empty commit message and its own earlier one, never what someone typed', async () => {
+  const [repo] = gitWith(dir);
+  await twoFiles();
+  assert.equal((await run('changes', {})).git, true);
+  let opened;
+  executed = (name) => (opened = name);
+  assert.deepEqual(await run('review', {}), { git: true, kept: false });
+  assert.equal(opened, 'workbench.view.scm');
+  assert.equal(repo.inputBox.value, 'Change text and colour in 2 files\n\n- "Latte" to "Tea"\n- color #FFF to #000');
+  await run('undo', { undo: (await run('changes', {})).changes[0].id });
+  await run('review', {});
+  assert.equal(repo.inputBox.value, 'Change text in menu.js');
+  repo.inputBox.value = 'My own words';
+  assert.deepEqual(await run('review', {}), { git: true, kept: true });
+  assert.equal(repo.inputBox.value, 'My own words');
+  executed = () => {};
+});
+
+test('each repository gets the message for its own files, and without Git there is none', async () => {
+  const repos = gitWith(menu, sheet);
+  await twoFiles();
+  await run('review', {});
+  assert.deepEqual(repos.map((r) => r.inputBox.value), ['Change text in menu.js', 'Change colour in shop.css']);
+  for (const none of [undefined, { enabled: false, getAPI() { throw new Error('Git model not found'); } }]) {
+    git = none;
+    assert.equal((await run('changes', {})).git, false);
+    assert.deepEqual(await run('review', {}), { git: false });
+  }
+});
+
+test('what is committed leaves the list, and the rest stays', async () => {
+  const [repo] = gitWith(`${dir}/`); // not the root of the test above, which is watched already
+  await twoFiles();
+  const wheres = async () => (await run('changes', {})).changes.map((c) => c.where);
+  assert.deepEqual(await wheres(), ['shop.css:2', 'menu.js:1']);
+  repo.commit(menu);
+  assert.deepEqual(await wheres(), ['menu.js:1']);
+  unsaved.set(menu, disk(menu));
+  repo.commit();
+  assert.deepEqual(await wheres(), ['menu.js:1'], 'still unsaved, so not in the commit');
+  unsaved.clear();
+  repo.commit();
+  assert.deepEqual(await wheres(), []);
+  for (const [f, text] of Object.entries(TEXTS)) fs.writeFileSync(f, text);
+  git = undefined;
+});
+
+test('a note about the page goes to Claude with the address of the dev server', async () => {
+  const tell = async (focusClaude, note) => {
+    groups.splice(0, 9, { viewColumn: 1, tabs: [], activeTab: undefined });
+    clipboard = 'mine';
+    const pasted = [];
+    executed = (name) => {
+      if (name === 'claude-vscode.focus' && focusClaude) groups[0].activeTab = claudeTab;
+      if (name === 'editor.action.clipboardPasteAction') pasted.push(clipboard);
+    };
+    const answer = await run('tell', note);
+    executed = () => {};
+    return { pasted, answer };
+  };
+  const note = { note: 'the menu is too wide', url: 'http://localhost:5305/menu?x=1' }; // Touchup's address for port 3005, opened above
+  assert.deepEqual(await tell(true, note), { pasted: [' On http://localhost:3005/menu?x=1: the menu is too wide'], answer: { pasted: true } });
+  assert.equal(clipboard, 'mine');
+  assert.deepEqual(await tell(false, note), { pasted: [], answer: { pasted: false } });
+  assert.match(clipboard, /the menu is too wide/);
 });
 
 test('an id the extension never gave out is refused', async () => {
