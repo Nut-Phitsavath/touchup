@@ -2,7 +2,7 @@ const vscode = require('vscode');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { findComponent, isProjectSource, parseSource, findRuleLine, findRuleLines, findText, findTexts, findClasses, ruleDeclarations } = require('./core');
+const { findComponent, isProjectSource, parseSource, findRuleLine, findRuleLines, findText, findTexts, findHtmlTexts, findClasses, ruleDeclarations } = require('./core');
 const { startProxy, findOpenPorts, isHttps } = require('./proxy');
 const { matchWorkspaceFile, positionFromStack, stylesheetSource } = require('./sourcemap');
 const { createHandler } = require('./server');
@@ -57,11 +57,15 @@ async function fetchText(url) {
 
 const CANCELLED = Symbol('cancelled');
 
-// The workspace file a path from the page or a source map points at. Only asks which file when `ask` is set.
-async function findWorkspaceFile(rel, ask) {
+async function workspaceFiles(rel) {
   const glob = `**/${path.posix.basename(rel).replace(/[[\]{}*?]/g, '[$&]')}`;
   const uris = await vscode.workspace.findFiles(glob, '**/node_modules/**');
-  const files = matchWorkspaceFile(rel, uris.map((u) => u.fsPath));
+  return matchWorkspaceFile(rel, uris.map((u) => u.fsPath));
+}
+
+// The workspace file a path from the page or a source map points at. Only asks which file when `ask` is set.
+async function findWorkspaceFile(rel, ask) {
+  const files = await workspaceFiles(rel);
   if (files.length < 2) return files[0] || null;
   if (!ask) return null;
   const labels = files.map((f) => vscode.workspace.asRelativePath(f));
@@ -507,7 +511,7 @@ function writtenAs(source, offset) {
 
 function wordPlace(file, source, { offset, length, lang, value }) {
   const line = source.slice(0, offset).split('\n').length;
-  return { spot: offer({ file, source, offset, length, ...writtenAs(source, offset) }), where: `${relative(file)}:${line}`, lang, value, code: source.split('\n')[line - 1].trim().slice(0, 200) };
+  return { spot: offer({ file, source, offset, length, ...(/\.html?$/i.test(file) ? { kind: 'html' } : writtenAs(source, offset)) }), where: `${relative(file)}:${line}`, lang, value, code: source.split('\n')[line - 1].trim().slice(0, 200) };
 }
 
 // Where the element's words can be changed. 'one': certain, with all its languages. 'choose': the user has to say which.
@@ -515,7 +519,7 @@ function wordPlace(file, source, { offset, length, lang, value }) {
 async function findWords(pick) {
   if (!pick.text) return { state: 'none', places: [] };
   const exact = await resolveSource(pick, false);
-  if (!exact) return { state: 'data', places: [] };
+  if (!exact) return pick.place ? findHtmlWords(pick) : { state: 'data', places: [] };
   const chain = await resolveChain(pick);
   // The element's own JSX, or that of a component that got the words as a prop, outermost first. Not what stands beside it.
   for (const place of [...chain.filter((c) => c.hasText).reverse(), exact]) {
@@ -532,15 +536,52 @@ async function findWords(pick) {
   const translated = hits.filter((h) => mayWrite(h.file)).map((h) => ({ file: h.file, source: texts.get(h.file), offset: offsetOf(texts.get(h.file), h.line, h.column), length: h.length, lang: h.language, value: h.value }));
   if (certain) return { state: 'one', key: hits[0].key, places: translated.map((h) => wordPlace(h.file, h.source, h)) };
   // Not tied to the element by its code, so the user decides, even when there is only one. A bare number would match anything.
-  const all = [...translated];
-  if (/\p{L}/u.test(pick.text)) {
+  return toChoose([...translated], pick.text);
+}
+
+// These places and every other one in the code that reads the same, for the user to choose from.
+async function toChoose(all, words) {
+  if (/\p{L}/u.test(words)) {
     for (const { path: file, text: source } of await currentSources()) {
       // The first word tells quickly that a file can't have it.
-      if (source.length > 1e6 || !source.includes(pick.text.split(/[\s&<>"'’]/)[0])) continue;
-      for (const h of findTexts(source, pick.text)) if (!all.some((a) => a.file === file && a.offset === h.offset)) all.push({ file, source, ...h, value: pick.text });
+      if (source.length > 1e6 || !source.includes(words.split(/[\s&<>"'’]/)[0])) continue;
+      for (const h of findTexts(source, words)) if (!all.some((a) => a.file === file && a.offset === h.offset)) all.push({ file, source, ...h, value: words });
     }
   }
   return all.length ? { state: 'choose', places: all.slice(0, 20).map((h) => wordPlace(h.file, h.source, h)) } : { state: 'data', places: [] };
+}
+
+// The HTML files that a page address can come from: the ones nearest to the root of the project.
+async function htmlFiles(url) {
+  if (!URL.canParse(url)) return [];
+  let page;
+  try {
+    page = decodeURIComponent(new URL(url).pathname);
+  } catch {
+    return [];
+  }
+  const names = /\.html?$/i.test(page) ? [page] : page.endsWith('/') ? [`${page}index.html`] : [`${page}.html`, `${page}/index.html`];
+  for (const name of names) {
+    const files = (await workspaceFiles(name)).filter(mayWrite);
+    const depth = (f) => relative(f).split(/[\\/]/).length;
+    const nearest = Math.min(...files.map(depth));
+    if (files.length) return files.filter((f) => depth(f) === nearest);
+  }
+  return [];
+}
+
+// Without a framework the words are in the HTML file of the page, or a script put them there.
+async function findHtmlWords(pick) {
+  const files = await htmlFiles(pick.url);
+  const hits = [];
+  for (const file of files) {
+    const source = await docText(file);
+    hits.push(...findHtmlTexts(source, pick.text).map((h) => ({ file, source, ...h, value: pick.text })));
+  }
+  // A script can add or take away texts. Which one this is, is only certain when page and file have equally many.
+  const { nth, total } = pick.place;
+  if (files.length === 1 && hits.length === total && hits[nth]) return { state: 'one', places: [wordPlace(hits[nth].file, hits[nth].source, hits[nth])] };
+  return hits.length ? { state: 'choose', places: hits.slice(0, 20).map((h) => wordPlace(h.file, h.source, h)) } : toChoose([], pick.text);
 }
 
 // The colours a stylesheet already uses, its variables first, to choose from.

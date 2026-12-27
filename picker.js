@@ -59,7 +59,7 @@
   const noteText = $('note-text');
 
   let handlesOn = true;
-  const panel = createPanel({ aligned: () => bar.drawAlign(), root, note, post, snapshot, moved: placeMarks, busy: () => picking || !handlesOn, cascade, classes: { read: classRules, has: hasClass, same: fromSameCode, colours: classColours }, send: (text) => {
+  const panel = createPanel({ aligned: () => bar.drawAlign(), root, note, post, snapshot, textPlace, moved: placeMarks, busy: () => picking || !handlesOn, cascade, classes: { read: classRules, has: hasClass, same: fromSameCode, colours: classColours }, send: (text) => {
     noteText.value = text;
     sendMarked();
   } });
@@ -414,9 +414,10 @@
     toastTimer = setTimeout(() => (toast.style.display = 'none'), isError ? 6000 : 2500);
   }
 
-  // Without hot reload the page would not follow an undo. Vite and Next.js bring their own.
+  // Without hot reload the page would not follow what is written to the files. Vite and Next.js bring their own.
+  const hotReload = () => !!document.querySelector('script[src*="/@vite/client"], script[src*="/_next/"]');
+
   async function reloadSheets() {
-    if (document.querySelector('script[src*="/@vite/client"], script[src*="/_next/"]')) return;
     const sheets = [...document.querySelectorAll('link[rel~="stylesheet"]')].filter((l) => l.href && new URL(l.href).origin === location.origin);
     await Promise.all(sheets.map((old) => new Promise((done) => {
       const link = old.cloneNode();
@@ -429,6 +430,37 @@
     })));
   }
 
+  // The texts of an HTML page, in order: those that findHtmlTexts sees in its file.
+  function pageTexts(body) {
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) if (walker.currentNode.data.trim() && !walker.currentNode.parentElement.closest('script, style, template, noscript, title, textarea')) nodes.push(walker.currentNode);
+    return nodes;
+  }
+  const words = (n) => n.data.replace(/\s+/g, ' ').trim();
+  function textPlace(node) {
+    const same = pageTexts(document.body).filter((n) => words(n) === words(node));
+    return { nth: same.indexOf(node), total: same.length };
+  }
+  const fileTexts = () =>
+    fetch(location.href, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.text() : ''))
+      .then((html) => pageTexts(new DOMParser().parseFromString(html, 'text/html').body), () => []);
+
+  // Puts the words that changed in the HTML file on the page. was: the file's texts from before.
+  async function followTexts(was) {
+    const now = await fileTexts();
+    if (now.length !== was.length) return;
+    const live = pageTexts(document.body);
+    const changed = was.flatMap((old, i) => {
+      if (words(old) === words(now[i])) return [];
+      const same = live.filter((n) => words(n) === words(old));
+      // A script can have changed them too, and then it isn't certain which one this is.
+      return same.length === was.filter((n) => words(n) === words(old)).length ? [[same[was.slice(0, i).filter((n) => words(n) === words(old)).length], now[i].data]] : [];
+    });
+    for (const [node, data] of changed) node.data = data;
+  }
+
   // A page that a window opened belongs to that window, which has its project. Other pages go to the window used last.
   async function windowPort() {
     if (startOn && (await fetch(`http://127.0.0.1:${OWN_PORT}/status`).then((r) => r.ok, () => false))) return OWN_PORT;
@@ -439,10 +471,13 @@
   async function post(mode, body) {
     const port = await windowPort();
     if (mode === 'save') body = { ...body, name: marked[0]?.name.slice(0, 80) };
+    const was = ['save', 'undo', 'redo'].includes(mode) && !hotReload() ? await fileTexts() : null;
     const res = await fetch(`http://127.0.0.1:${port}/${mode}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const answer = await res.json();
     if (!res.ok) throw new Error(answer.error || `HTTP ${res.status}`);
-    if (mode === 'undo' || mode === 'redo') await reloadSheets();
+    // After a save the box first puts back what was typed on the page, if that may not be the place that was changed.
+    if (was && mode === 'save') setTimeout(() => followTexts(was));
+    else if (was) await Promise.all([reloadSheets(), followTexts(was)]);
     if (['save', 'undo', 'redo'].includes(mode)) bar.refresh();
     return answer;
   }

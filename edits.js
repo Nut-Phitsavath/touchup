@@ -20,7 +20,7 @@ function isWholeValue(value) {
   return !quote && !open.length && !/\\$/.test(value);
 }
 
-// The value as it must stand in the file. kind: 'css', 'add' (a whole "property: value"), 'class', 'number', 'jsx' (text between tags),
+// The value as it must stand in the file. kind: 'css', 'add' (a whole "property: value"), 'class', 'number', 'jsx' and 'html' (text between tags),
 // or 'string' and 'attr' (label="…"), where quote is the character around it.
 function encode(kind, value, quote) {
   const v = value.trim();
@@ -49,6 +49,7 @@ function encode(kind, value, quote) {
     if (v.includes(quote) || /\\|&#?\w+;/.test(v)) throw new Error(`these words can't stand inside ${quote}…${quote}. Change them in the code`);
     return v;
   }
+  if (kind === 'html') return v.replace(/[&<>]/g, (c) => JSX[c]);
   if (kind === 'jsx') return v.replace(/[&<>{}]/g, (c) => JSX[c]);
   const escaped = v.replace(/\\/g, '\\\\').replaceAll(quote, `\\${quote}`);
   return quote === '`' ? escaped.replaceAll('${', '\\${') : escaped;

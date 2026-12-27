@@ -307,3 +307,20 @@ test('findClasses reads template strings with values in them, and stops where th
   const lines = findClasses('<b className="\n    h-11\n    px-5\n  ">', 1, 1, 'px-5');
   assert.deepEqual(lines, [{ value: 'h-11\n    px-5', line: 2, column: 5, length: 4 }]);
 });
+
+test('words in an HTML file are found between tags, in the order of the page, and nowhere else', () => {
+  const { findHtmlTexts } = require('./core');
+  const html = `<!doctype html><head><title>Work</title><meta content="Work"></head>
+<!-- <a>Work</a> --><script>const a = '<b>Work</b>'</script><style>/* >Work< */</style><noscript><p>Work</p></noscript>
+<a href="#w" title="a > Work <b">Work</a><h2>
+  Fish &amp; chips &mdash;
+  it&rsquo;s&nbsp;good
+</h2><p>Work <b>Work</b> Work here</p>`;
+  const found = (text) => findHtmlTexts(html, text).map((h) => html.slice(h.offset, h.offset + h.length));
+  assert.deepEqual(found('Work'), ['Work', 'Work', 'Work']);
+  assert.equal(html.slice(0, findHtmlTexts(html, 'Work')[0].offset).endsWith('Work <b">'), true);
+  assert.deepEqual(found('Fish & chips — it’s good'), ['Fish &amp; chips &mdash;\n  it&rsquo;s&nbsp;good']);
+  assert.deepEqual(found('Work here'), ['Work here']);
+  assert.deepEqual(found('Wor'), []);
+  assert.deepEqual(found(''), []);
+});

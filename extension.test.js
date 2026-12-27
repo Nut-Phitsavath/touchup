@@ -24,6 +24,8 @@ const SHEET = '.pay {\n  color: #FFF;\n  background: $brand;\n}\n.row button { m
 fs.writeFileSync(sheet, SHEET);
 fs.writeFileSync(shop, SHOP);
 fs.writeFileSync(menu, MENU);
+// The HTML files of a test: path -> text.
+let pages = {};
 // path -> text typed in the editor and not saved.
 const unsaved = new Map();
 
@@ -63,7 +65,7 @@ const vscode = {
     get workspaceFolders() { return [{ uri: uri(dir) }]; },
     getWorkspaceFolder: () => ({ uri: uri(dir) }),
     asRelativePath: (p) => path.relative(dir, p.fsPath || p),
-    findFiles: async (glob) => glob.includes('package.json') ? (glob.includes('*.html') ? [uri(path.join(dir, 'index.html'))] : []) : (glob.endsWith('.css') ? [sheet] : [file, dictionary, button, shop, menu, tagged]).map(uri),
+    findFiles: async (glob) => /html$/.test(glob) ? Object.keys(pages).filter((f) => path.basename(f) === path.basename(glob)).map(uri) : glob.includes('package.json') ? (glob.includes('*.html') ? [uri(path.join(dir, 'index.html'))] : []) : (glob.endsWith('.css') ? [sheet] : [file, dictionary, button, shop, menu, tagged]).map(uri),
     get textDocuments() { return [...unsaved.keys()].map(document); },
     openTextDocument: async (u) => document(u.fsPath),
     // Like VS Code: positions are those of the text before the edit, and the document is dirty until it is saved.
@@ -653,3 +655,30 @@ test('Send all mentions the notes file once, with what to do', async (t) => {
 });
 
 test('the button shows in a plain HTML project too', () => assert.equal(buttonShown, true));
+
+test('words on a plain HTML page are changed in the file of that page', async () => {
+  const home = path.join(dir, 'index.html');
+  const about = path.join(dir, 'about', 'index.html');
+  fs.mkdirSync(path.dirname(about), { recursive: true });
+  pages = { [home]: '<title>Work</title>\n<a>Work</a>\n<h2>Work</h2>\n<p>Fish &amp; chips</p>\n', [about]: '<h1>Work</h1>\n' };
+  for (const [f, text] of Object.entries(pages)) fs.writeFileSync(f, text);
+  const on = (url, text, nth, total) => ({ ...pick, url: `http://localhost:7473${url}`, text, components: [], source: '', place: { nth, total } });
+  const where = (w) => [w.state, w.places.map((p) => p.where)];
+  assert.deepEqual(where(await wordsOf(on('/', 'Work', 1, 2))), ['one', ['index.html:3']]);
+  assert.deepEqual(where(await wordsOf(on('/index.html?a=1', 'Work', 0, 2))), ['one', ['index.html:2']]);
+  assert.deepEqual(where(await wordsOf(on('/about/', 'Work', 0, 1))), ['one', [path.join('about', 'index.html') + ':1']]);
+  assert.deepEqual(where(await wordsOf(on('/about', 'Work', 0, 1))), ['one', [path.join('about', 'index.html') + ':1']]);
+  // A script added one more to the page, so which one it is, is not certain.
+  assert.deepEqual(where(await wordsOf(on('/', 'Work', 2, 3))), ['choose', ['index.html:2', 'index.html:3']]);
+  // Written by a script instead.
+  assert.deepEqual(where(await wordsOf(on('/', 'Mocha', 0, 1))), ['choose', ['menu.js:1']]);
+  assert.deepEqual(where(await wordsOf(on('/', 'Nowhere', 0, 1))), ['data', []]);
+  assert.deepEqual(where(await wordsOf(on('/%E0%A4%A', 'Work', 0, 1))), ['data', []]);
+
+  const { places } = await wordsOf(on('/', 'Fish & chips', 0, 1));
+  const { undo } = await saveAll([places[0].spot, 'Fish < {rice} & chips']);
+  assert.equal(fs.readFileSync(home, 'utf8'), pages[home].replace('Fish &amp; chips', 'Fish &lt; {rice} &amp; chips'));
+  await run('undo', { undo });
+  assert.equal(fs.readFileSync(home, 'utf8'), pages[home]);
+  pages = {};
+});

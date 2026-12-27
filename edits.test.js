@@ -9,6 +9,7 @@ test('words are escaped for where they are written', () => {
   assert.equal(encode('string', 'a\\b', "'"), 'a\\\\b');
   assert.equal(encode('string', 'costs $5', '`'), 'costs $5');
   assert.equal(encode('jsx', 'a < b {c} & d'), 'a &lt; b &#123;c&#125; &amp; d');
+  assert.equal(encode('html', 'a < b {c} & d'), 'a &lt; b {c} &amp; d');
   assert.equal(encode('string', 'ເງິນສົດ', "'"), 'ເງິນສົດ');
 });
 

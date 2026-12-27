@@ -65,7 +65,7 @@ const PANEL_CSS = `
 // note: the box. post(route, body), snapshot(el, text), cascade(el), classes: the picker's own. send(text): to Claude, as if typed in the note.
 // moved(hold): the box changed size; hold keeps it where it is.
 // busy(): whether an element is being picked, when handles would be in the way.
-function createPanel({ root, note, post, snapshot, cascade, classes, send, moved, busy, aligned }) {
+function createPanel({ root, note, post, snapshot, textPlace, cascade, classes, send, moved, busy, aligned }) {
   const style = document.createElement('style');
   style.textContent = PANEL_CSS;
   const fix = document.createElement('div');
@@ -150,7 +150,9 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     const rules = cascade(el);
     const css = classes.read(el);
     // Longer than what the extension searches for.
-    const asked = snapshot(el, text.length > 120 ? '' : text);
+    const asked = snapshot(el, text.length > 1500 ? '' : text);
+    // Nothing says where the element is written, as on a plain HTML page.
+    if (node && !asked.source && !asked.stack && !asked.owners.length) asked.place = textPlace(node);
     const answer = await post('inspect', { ...asked, cascade: rules.map(({ file, selector, nth, total }) => ({ file, selector, nth, total })) });
     if (mine !== turn) return undefined;
     unpaint();
@@ -1000,7 +1002,7 @@ function createPanel({ root, note, post, snapshot, cascade, classes, send, moved
     const line = make('div', 'line');
     if (words && node) {
       line.append(make('span', '', 'Text'), make('span', 'words', trimmed(node)));
-      if (words.state !== 'data') line.append(button('Edit', () => edit()));
+      if (words.places.length) line.append(button('Edit', () => edit()));
     }
     told = said ? { text: said, buttons: undo ? [button('Undo', undo)] : [] } : null;
     draw(line.childNodes.length && line, words?.state === 'data' && make('p', '', "These words weren't found in the code, so they can't be changed here. A note still works."), ...groups.flatMap(groupParts), make('div', 'end'));

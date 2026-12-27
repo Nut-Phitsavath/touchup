@@ -32,7 +32,9 @@ function parsePick(raw) {
     components: (Array.isArray(raw.components) ? raw.components : []).filter((c) => typeof c === 'string').slice(0, 8).map((c) => oneLine(c, 80)),
     source: oneLine(raw.source, 300),
     // Only used to find the text in the source for Alt+click; it is never sent to Claude.
-    text: oneLine(raw.text, 120),
+    text: oneLine(raw.text, 1500),
+    // On a page without a framework: which of the texts that read the same it is.
+    place: Number.isInteger(raw.place?.nth) && Number.isInteger(raw.place.total) ? { nth: raw.place.nth, total: raw.place.total } : null,
     // Only used to tell which class strings in the code end up on the element.
     classes: oneLine(raw.classes, 2000),
     stack: typeof raw.stack === 'string' ? raw.stack.slice(0, 4000) : '',
@@ -184,6 +186,25 @@ function literalPattern(text) {
 // Every place `text` is written in the source, as { offset, length }.
 const findTexts = (source, text) => (text ? [...source.matchAll(literalPattern(text))].map((m) => ({ offset: m.index, length: m[0].length })) : []);
 
+// What stands between tags in an HTML file: tags, comments and what a page doesn't show as text are skipped.
+const HTML_SKIP = /<!--[\s\S]*?-->|<(script|style|template|noscript|title|textarea)\b[\s\S]*?<\/\1\s*>|<[a-z/!](?:"[^"]*"|'[^']*'|[^'">])*>/gi;
+
+// Every text of an HTML file that reads as `text`, in the order of the page, as { offset, length }.
+function findHtmlTexts(source, text) {
+  if (!text) return [];
+  // A character can also be written as &mdash; or &#8212;. Which one a name stands for is not looked up.
+  const char = (c) => WRITTEN[c] || (c > '~' ? `(?:${escapeRegExp(c)}|&#${c.codePointAt(0)};|&#x0*${c.codePointAt(0).toString(16)};|&[a-zA-Z]\\w*;)` : escapeRegExp(c));
+  const exact = new RegExp(`^\\s*(${text.trim().split(/\s+/).map((word) => [...word].map(char).join('')).join('(?:\\s|&nbsp;|&#160;|&#xa0;)+')})\\s*$`);
+  const found = [];
+  let at = 0;
+  for (const m of [...source.matchAll(HTML_SKIP), { index: source.length, 0: '' }]) {
+    const hit = exact.exec(source.slice(at, m.index));
+    if (hit) found.push({ offset: at + hit[0].indexOf(hit[1]), length: hit[1].length });
+    at = m.index + m[0].length;
+  }
+  return found;
+}
+
 // Where `text` is written in the source, searching `span` lines from fromLine (1-based), as { line, column, length }.
 // A JSX element or a call with its props can run over several lines, hence the span.
 function findText(source, fromLine, text, span = 10) {
@@ -311,4 +332,4 @@ function findClasses(source, line, column, classes) {
   return found;
 }
 
-module.exports = { parsePicks, findClasses, isAllowedOrigin, isAllowedHost, parsePick, chooseTarget, cleanLogLine, findComponent, isProjectSource, parseSource, findRuleLine, findText, ruleDeclarations, parseSave, parseUndo, parseTell, findTexts, findRuleLines };
+module.exports = { findHtmlTexts, parsePicks, findClasses, isAllowedOrigin, isAllowedHost, parsePick, chooseTarget, cleanLogLine, findComponent, isProjectSource, parseSource, findRuleLine, findText, ruleDeclarations, parseSave, parseUndo, parseTell, findTexts, findRuleLines };

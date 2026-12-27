@@ -2278,10 +2278,12 @@ function killTree(child) {
 // No framework and no hot reload: a folder with an HTML file, served as it is.
 test('a plain HTML page', { skip, timeout: 60000 }, async (t) => {
   let css = '.card { padding: 30px; }\n';
+  const PAGE = `<!doctype html><meta charset="utf-8"><title>Hello there</title><link rel="stylesheet" href="style.css"><h1 class="card">Hello there</h1><p id="again">Hello <b>you</b></p><h2 id="second">Hello there</h2><p id="long">${'Long words. '.repeat(20)}</p>`;
+  let page = PAGE;
   const files = http.createServer((req, res) => {
     const sheet = req.url.startsWith('/style.css');
     res.writeHead(200, { 'Content-Type': sheet ? 'text/css' : 'text/html; charset=utf-8', 'Last-Modified': 'Sat, 26 Dec 2020 00:00:00 GMT' });
-    res.end(sheet ? css : '<!doctype html><link rel="stylesheet" href="style.css"><h1 class="card">Hello there</h1>');
+    res.end(sheet ? css : page);
   });
   await new Promise((r) => files.listen(0, 'localhost', r));
   t.after(() => (files.close(), files.closeAllConnections()));
@@ -2292,7 +2294,7 @@ test('a plain HTML page', { skip, timeout: 60000 }, async (t) => {
   await new Promise((r) => other.listen(0, '127.0.0.1', r));
   t.after(() => (other.close(), other.closeAllConnections()));
   otherPort = other.address().port;
-  const { evaluate, until, ui, press, answers, errors, cdp } = await harness(t, files.address().port, { ports: [otherPort] });
+  const { evaluate, until, ui, press, answers, errors, cdp, type, key } = await harness(t, files.address().port, { ports: [otherPort] });
   const url = await evaluate('location.href');
   const open = async () => {
     await cdp('Page.navigate', { url: 'about:blank' });
@@ -2326,6 +2328,70 @@ test('a plain HTML page', { skip, timeout: 60000 }, async (t) => {
   });
 
   await t.test('the page asks the window that opened it, not the one used last', () => assert.deepEqual(strayed, []));
+
+  await t.test('words: the page says which of the same texts it is, and follows a save and an undo', async () => {
+    const { findHtmlTexts } = require('./core');
+    let spots;
+    answers.inspect = ({ text, place }) => {
+      spots = findHtmlTexts(page, text);
+      const places = spots.map((h, i) => ({ spot: `s${i}`, where: `index.html:${i}`, value: text, code: text }));
+      return { words: places.length === place.total ? { state: 'one', places: [places[place.nth]] } : { state: 'choose', places }, groups: [], classes: [] };
+    };
+    let before;
+    answers.save = ({ edits: [{ spot, value }] }) => {
+      const { offset, length } = spots[+spot.slice(1)];
+      before = page;
+      page = page.slice(0, offset) + value + page.slice(offset + length);
+      undone = false;
+      return { saved: ['index.html:1'], unsaved: false, undo: 'u1' };
+    };
+    answers.undo = () => ((page = before), (undone = true), { undone: true });
+    const text = (s) => evaluate(`document.querySelector('${s}').textContent`);
+    const edit = async (selector, words) => {
+      // Two presses at one place within 0.7 seconds are a double-click.
+      await sleep(750);
+      // An open box would take the next element along in its note.
+      while (await ui(`getComputedStyle(r.getElementById('note')).display !== 'none'`)) await key('Escape', 'Escape', 27);
+      if (await ui(`r.getElementById('toggle').getAttribute('aria-pressed') !== 'true'`)) await ui(`r.getElementById('toggle').click()`);
+      await press(selector);
+      await until(() => ui(`[...r.querySelectorAll('#fix button')].some((b) => b.textContent === 'Edit')`), 'Edit');
+      await ui(`[...r.querySelectorAll('#fix button')].find((b) => b.textContent === 'Edit').click()`);
+      if (!words) return;
+      await until(() => ui(`!!r.querySelector('#fix .field')`), 'the field');
+      await ui(`r.querySelector('#fix .field').select()`);
+      await type(words);
+      await key('Enter', 'Enter', 13);
+      await until(() => ui(`/Saved in/.test(r.getElementById('fix').textContent)`), 'the save');
+    };
+    await edit('#second', 'Goodbye');
+    assert.equal(page, PAGE.replace('id="second">Hello there', 'id="second">Goodbye'));
+    assert.deepEqual([await text('.card'), await text('#second')], ['Hello there', 'Goodbye']);
+    await ui(`r.getElementById('undo').click()`);
+    await until(async () => (await text('#second')) === 'Hello there', 'the undo on the page');
+    assert.equal(await text('.card'), 'Hello there');
+    assert.equal(page, PAGE);
+
+    // A script added one, so the user chooses, and the page shows the one that was chosen.
+    await evaluate("document.body.append(Object.assign(document.createElement('i'), { textContent: 'Hello you all' }))");
+    await evaluate("document.querySelector('#second').after(Object.assign(document.createElement('h3'), { id: 'made', textContent: 'Hello there' }))");
+    await edit('#second');
+    await until(() => ui(`r.querySelectorAll('#fix .place').length`), 'the places');
+    await evaluate("document.querySelector('#made').remove()");
+    await ui(`r.querySelectorAll('#fix .place')[0].click()`);
+    await ui(`r.querySelector('#fix .field').select()`);
+    await type('Welcome');
+    await key('Enter', 'Enter', 13);
+    await until(async () => (await text('.card')) === 'Welcome', 'the chosen one');
+    assert.equal(await text('#second'), 'Hello there');
+
+    // A whole paragraph.
+    await edit('#long', 'Short now');
+    assert.ok(page.includes('<p id="long">Short now </p>'));
+    assert.deepEqual(errors, []);
+    page = PAGE;
+    answers.inspect = () => ({ words: { state: 'data', places: [] }, groups: [], classes: [] });
+    await open();
+  });
 
   await t.test('words that were not found are not said to be worked out by the app', async () => {
     await ui(`r.getElementById('toggle').click()`);

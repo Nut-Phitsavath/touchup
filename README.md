@@ -82,7 +82,7 @@ Text set by a parent component is found where it's written: the "New" on a card 
 | React 19: Vite, Next.js 15+ with Turbopack (Server and Client Components) | The exact JSX line of the element |
 | Next.js with webpack | The line where the component is declared |
 | React 18, Vue 3, Svelte 4/5 *(early support, not yet tested on real apps)* | The JSX or template line (Vue: the `.vue` file) |
-| Plain HTML, served on localhost | The CSS rule. Values, spacing and align can be changed; words can't yet |
+| Plain HTML, served on localhost | The CSS rule. Words are changed in the page's own HTML file |
 
 CSS rules are found in plain CSS, Sass and Less files, including Next.js's built CSS. Nested rules count too. Tailwind classes are found in the class strings of the element and of the components around it (tested with Tailwind 4). Inline styles and CSS-in-JS live in the JSX, so the source line already covers them.
 
