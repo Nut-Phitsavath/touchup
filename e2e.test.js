@@ -54,13 +54,22 @@ async function sourceOf({ stack }) {
 async function harness(t, devPort) {
   // The extension's endpoint, recording picks.
   const picks = [];
+  // Whole sends, with their note.
+  const sent = [];
+  let failNext = false;
+  const fail = () => (failNext = true);
   const handle = createHandler({
     pickerJs: fs.readFileSync(path.join(__dirname, 'picker.js')),
     ports: [],
     ownPort: () => ownPort,
     lastFocused: () => Date.now(),
     log() {},
-    run: async (kind, pick) => picks.push({ kind, pick }),
+    run: async (kind, pick) => {
+      if (kind === 'peek') return { translation: `key of ${pick.text}` };
+      if (failNext) throw new Error((failNext = false) || 'no luck');
+      if (kind === 'pick') sent.push(pick);
+      for (const p of kind === 'pick' ? pick.picks : [pick]) picks.push({ kind, pick: p });
+    },
     onError() {},
   });
   const endpoint = http.createServer(handle);
@@ -124,6 +133,7 @@ async function harness(t, devPort) {
   // Each test starts clean, so one test's late pick can't shift the next test's count.
   const open = async ({ fresh = true } = {}) => {
     picks.length = 0;
+    sent.length = 0;
     if (fresh) await evaluate('sessionStorage.clear()').catch(() => {});
     await cdp('Page.navigate', { url: pageUrl });
     await until(() => ui('true'), 'the picker to load');
@@ -131,8 +141,14 @@ async function harness(t, devPort) {
     await until(() => evaluate("(() => { const c = document.querySelector('.card'); return !!c && Object.keys(c).some((k) => k.startsWith('__reactFiber$')); })()"), 'React to render', 20000);
   };
   // Scrolls the element into view and clicks its middle like a mouse would.
-  const click = async (selector, modifiers = 0) =>
+  const press = async (selector, modifiers = 0) =>
     clickAt(await evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`), modifiers);
+  const noteOpen = () => ui(`getComputedStyle(r.getElementById('note')).display !== 'none'`);
+  // A plain click opens the note box, and Enter there sends it as it is.
+  const click = async (selector, modifiers = 0) => {
+    await press(selector, modifiers);
+    if (!modifiers && (await noteOpen())) await key('Enter', 'Enter', 13);
+  };
   const clickAt = async (at, modifiers = 0) => {
     await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
     await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', clickCount: 1, modifiers });
@@ -145,6 +161,8 @@ async function harness(t, devPort) {
     mouse = await evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
     await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', ...mouse });
   };
+  const width = (w) => cdp('Emulation.setDeviceMetricsOverride', { width: w, height: 640, deviceScaleFactor: 1, mobile: false });
+  const type = (text) => cdp('Input.insertText', { text });
   const wheel = (deltaY, modifiers = 0) => cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', ...mouse, deltaX: 0, deltaY, modifiers });
   const label = () => ui(`r.getElementById('label').textContent`);
   // The element as painted on screen, as PNG data.
@@ -159,7 +177,7 @@ async function harness(t, devPort) {
   await cdp('Page.navigate', { url: pageUrl });
   await until(() => evaluate("!!document.querySelector('.card')"), 'the first load');
   await sleep(2000);
-  return { picks, errors, evaluate, until, ui, picking, open, click, key, nextPicks, hover, wheel, label, clickAt, shot };
+  return { picks, errors, evaluate, until, ui, picking, open, click, key, nextPicks, hover, wheel, label, clickAt, shot, press, noteOpen, sent, fail, type, width };
 }
 
 test('picking in a real browser', { skip, timeout: 120000 }, async (t) => {
@@ -169,7 +187,7 @@ test('picking in a real browser', { skip, timeout: 120000 }, async (t) => {
   await vite.listen();
   t.after(() => vite.close());
   const devPort = vite.httpServer.address().port;
-  const { picks, errors, evaluate, until, ui, picking, open, click, key, nextPicks, hover, wheel, label, clickAt, shot } = await harness(t, devPort);
+  const { picks, errors, evaluate, until, ui, picking, open, click, key, nextPicks, hover, wheel, label, clickAt, shot, press, noteOpen, sent, fail, type, width } = await harness(t, devPort);
 
   await t.test('the picker is on when the page first opens', async () => {
     await open();
@@ -271,13 +289,15 @@ test('picking in a real browser', { skip, timeout: 120000 }, async (t) => {
     assert.equal(await picking(), false);
   });
 
-  await t.test('shift+click picks several and keeps picking on', async () => {
+  await t.test('shift+click keeps picking on until the marked elements are sent', async () => {
     await open();
     await click('.grid > :nth-child(1) h3', SHIFT);
     await click('.grid > :nth-child(3) h3', SHIFT);
+    assert.equal(await picking(), true);
+    await key('Enter', 'Enter', 13);
     const got = await nextPicks(2);
     assert.deepEqual(got.map((g) => g.pick.selector.match(/article:nth-of-type\((\d)\) > h3$/)?.[1]), ['1', '3']);
-    assert.equal(await picking(), true);
+    assert.equal(await picking(), false);
   });
 
   await t.test('while picking, a click does not reach the app', async () => {
@@ -418,6 +438,109 @@ test('picking in a real browser', { skip, timeout: 120000 }, async (t) => {
     await open();
     await click('.mixed');
     assert.equal((await nextPicks(1))[0].pick.text, '');
+  });
+
+  await t.test('a note goes out with every marked element, and a mark can be taken back', async () => {
+    await open();
+    await press('.grid > :nth-child(1) h3', SHIFT);
+    await press('.grid > :nth-child(2) h3', SHIFT);
+    await press('.grid > :nth-child(3) h3', SHIFT);
+    assert.equal(await ui(`r.querySelectorAll('.mark').length`), 3);
+    await press('.grid > :nth-child(2) h3', SHIFT);
+    await type('make these ໃຫຍ່ຂຶ້ນ');
+    assert.equal(picks.length, 0, 'nothing is sent before Enter');
+    await key('Enter', 'Enter', 13);
+    await nextPicks(2);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].note, 'make these ໃຫຍ່ຂຶ້ນ');
+    assert.deepEqual(sent[0].picks.map((p) => /nth-of-type\((\d)\)/.exec(p.selector.split('article')[1])?.[1]), ['1', '3']);
+    await until(async () => !(await noteOpen()), 'the box to close');
+    assert.equal(await ui(`r.querySelectorAll('.mark').length`), 0);
+  });
+
+  await t.test('typing a note does not reach the app; Esc drops it and sends nothing', async () => {
+    await open();
+    await evaluate(`window.appKeys = 0; addEventListener('keydown', () => window.appKeys++); document.addEventListener('keydown', () => window.appKeys++)`);
+    await press('.price');
+    assert.equal(await picking(), false);
+    await key('k', 'KeyK', 75);
+    await type('k');
+    assert.equal(await evaluate('window.appKeys'), 0);
+    await key('Escape', 'Escape', 27);
+    assert.equal(await noteOpen(), false);
+    await sleep(200);
+    assert.equal(picks.length, 0);
+  });
+
+  await t.test('a failed send keeps the note', async () => {
+    await open();
+    await press('.price');
+    await type('keep me');
+    fail();
+    await key('Enter', 'Enter', 13);
+    await until(() => ui(`r.getElementById('toast').className === 'error'`), 'the error');
+    assert.equal(await ui(`r.getElementById('note-text').value`), 'keep me');
+    await key('Enter', 'Enter', 13);
+    await nextPicks(1);
+  });
+
+  await t.test('an icon stands for its button, and ↓ goes to the icon', async () => {
+    await open();
+    await hover('.icon-direct svg');
+    assert.match(await label(), /^button\.icon-direct/);
+    await key('ArrowDown', 'ArrowDown', 40);
+    assert.match(await label(), /^svg/);
+    await open();
+    await click('.icon-direct svg');
+    assert.equal((await nextPicks(1))[0].pick.tag, 'button');
+  });
+
+  await t.test('resting on translated text shows its key', async () => {
+    await open();
+    await hover('.translated');
+    await until(async () => /key of ປິດບິນແລ້ວ/.test(await label()), 'the key');
+  });
+
+  await t.test('the note box never covers the picker button, and on a phone it stays at the bottom', async (t) => {
+    t.after(() => width(1280));
+    const rects = () => ui(`['note', 'toggle'].map((id) => { const b = r.getElementById(id).getBoundingClientRect(); return { top: b.top, bottom: b.bottom, left: b.left, right: b.right }; })`);
+    for (const w of [360, 800, 1280]) {
+      await width(w);
+      await open();
+      await press('.grid > :nth-child(1) h3', SHIFT);
+      const [first] = await rects();
+      await evaluate(`scrollTo(0, 0)`);
+      await press('.mixed', SHIFT);
+      const [box, button] = await rects();
+      assert.ok(box.left >= 0 && box.right <= w && box.top >= 0 && box.bottom <= button.top, `${w}: ${JSON.stringify([box, button])}`);
+      if (w === 360) assert.equal(box.bottom, first.bottom);
+      await key('Escape', 'Escape', 27);
+    }
+  });
+
+  await t.test('the picker survives the app removing the dialog its box is in', async () => {
+    await open();
+    await evaluate(`document.body.insertAdjacentHTML('beforeend', '<dialog id="dlg"><p id="in-dialog">In a dialog</p></dialog>'); document.getElementById('dlg').showModal()`);
+    await press('#in-dialog');
+    await type('still here');
+    await evaluate(`document.getElementById('dlg').remove()`);
+    await until(() => ui(`r.getElementById('note-text').value === 'still here' && r.host.matches(':popover-open')`), 'the picker to come back');
+    await key('Enter', 'Enter', 13);
+    await nextPicks(1);
+  });
+
+  await t.test('the note can be typed in a dialog, also one that keeps focus inside itself', async () => {
+    for (const show of ['d.showModal()', `(d.open = true, d.setAttribute('role', 'dialog'), document.addEventListener('focusin', (e) => d.contains(e.target) || d.querySelector('button').focus()))`]) {
+      await open();
+      await evaluate(`(() => { document.body.insertAdjacentHTML('beforeend', '<dialog id="dlg" style="top:80px;z-index:9"><button>x</button><p id="in-dialog">In a dialog</p></dialog>'); const d = document.getElementById('dlg'); ${show}; })()`);
+      await press('#in-dialog');
+      await sleep(100);
+      await type('wider');
+      await key('Enter', 'Enter', 13);
+      await nextPicks(1);
+      assert.equal(sent[0].note, 'wider');
+      await until(() => evaluate(`document.querySelector('[data-element-to-claude]').parentElement === document.documentElement`), 'the picker to leave the dialog');
+    }
   });
 
   await t.test('in a modal dialog the outline and the picker button stay on top and work', async () => {

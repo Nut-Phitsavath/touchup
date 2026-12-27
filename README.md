@@ -15,11 +15,12 @@ Run your dev server (`npm run dev`), then click **Element to Claude** in the bot
 
 | Do this | Get this |
 | --- | --- |
-| **Click** an element | Claude gets @-mentions of its source line and its CSS rule, e.g. `@ProductCard.jsx#8 @index.css#12` |
-| **Alt+click** | A list: its text, each CSS value, and the code around it. Pick one and it opens selected, ready to type over |
+| **Click** an element, then **Enter** | Claude gets @-mentions of its source line and its CSS rule, e.g. `@ProductCard.jsx#8 @index.css#12`. Type a note before Enter ("make this bigger") and it goes in too, ready for you to send |
+| **Alt+click** | A list: its text, each CSS value or Tailwind class string, and the code around it. Pick one and it opens selected, ready to type over |
 | **Alt+Shift+click** | Straight to the list of CSS values |
 | **↑** / **Alt+scroll up** while hovering | Pick the parent instead (↓ goes back) |
-| **Shift+click** | Pick several |
+| **Shift+click** | Mark several, up to ten, and send them together with one note. Shift+click again takes one back |
+| **Rest** on translated text | Its key and the other languages show in the label |
 | **Esc** / **Alt+Shift+X** | Stop / start picking (or use the **Pick for Claude** button) |
 
 Text set by a parent component is found where it's written: the "New" on a card badge leads to `tag="New"` in `App.jsx`, not to `{children}` in `Badge.jsx`.
@@ -28,7 +29,8 @@ Translated text is found too: Alt+click a button that says "ຍົກເລີ�
 
 ## Good to know
 
-- Nothing is added to your project, and no page content goes to Claude: only @-mentions of lines in your own files.
+- Nothing is added to your project, and no page content goes to Claude: only @-mentions of lines in your own files, and the note you type.
+- Notes are pasted into the Claude tab, and your copied text is put back afterwards (a copied image isn't). With Claude in the side bar, the note waits on the clipboard for you to paste.
 - Your site opens on a different port (e.g. `localhost:5300` for 3000). Local storage, and links hardcoded to the old port, don't carry over.
 - In Cursor, use this button rather than Cursor's own add-to-chat, which sends to Cursor's chat.
 - With several editor windows open, a pick goes to the one you used last.
@@ -43,7 +45,7 @@ Translated text is found too: Alt+click a button that says "ຍົກເລີ�
 | Next.js with webpack | The line where the component is declared |
 | React 18, Vue 3, Svelte 4/5 *(early support, not yet tested on real apps)* | The JSX or template line (Vue: the `.vue` file) |
 
-CSS rules are found in plain CSS, Sass and Less files, including Next.js's built CSS. Tailwind, inline styles and CSS-in-JS live in the JSX, so the source line already covers them.
+CSS rules are found in plain CSS, Sass and Less files, including Next.js's built CSS. Nested rules count too. Tailwind, inline styles and CSS-in-JS live in the JSX, so the source line already covers them.
 
 ## Privacy and safety
 

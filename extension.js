@@ -2,7 +2,7 @@ const vscode = require('vscode');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { findComponent, isProjectSource, parseSource, findRuleLine, findText, ruleDeclarations } = require('./core');
+const { findComponent, isProjectSource, parseSource, findRuleLine, findText, findClasses, ruleDeclarations } = require('./core');
 const { startProxy, findOpenPorts, isHttps } = require('./proxy');
 const { matchWorkspaceFile, positionFromStack, stylesheetSource } = require('./sourcemap');
 const { createHandler } = require('./server');
@@ -196,6 +196,14 @@ async function translationSpots(pick, exact, chain) {
   }
 }
 
+// The class strings in the code that end up on the element: in its own JSX, or where its component is used (<Button className="h-12">).
+async function classSpots(pick, exact, chain) {
+  if (!pick.classes) return [];
+  const places = [exact, ...chain].filter((c) => c.line);
+  const found = await Promise.all(places.map(async (c) => findClasses(await docText(c.file), c.line, c.column, pick.classes).map((hit) => ({ file: c.file, ...hit }))));
+  return found.flat();
+}
+
 // Offers the rule's declarations and selects the chosen value, ready to type over. One declaration opens straight away.
 async function openRule(rule) {
   const decls = ruleDeclarations(await docText(rule.file), rule.line);
@@ -216,6 +224,9 @@ async function openCode(pick) {
     const spot = await textSpot(pick, exact, chain);
     const translations = spot ? [] : (await translationSpots(pick, exact, chain)).hits;
     const decls = rule ? ruleDeclarations(await docText(rule.file), rule.line) : [];
+    // A rule of its own is where its look is set. Without one (Tailwind) it is the class names.
+    const classes = rule && !rule.shared ? [] : await classSpots(pick, exact, chain);
+    const missing = pick.text && !spot && !translations.length ? `"${pick.text}" isn't written in this project: it may be data, or put together in code` : '';
     const where = (file, line) => `${vscode.workspace.asRelativePath(file)}:${line}`;
     const lineText = (file, line) => vscode.workspace.openTextDocument(vscode.Uri.file(file)).then((d) => d.lineAt(line - 1).text.trim(), () => '');
     const group = (label) => ({ label, kind: vscode.QuickPickItemKind.Separator });
@@ -224,6 +235,9 @@ async function openCode(pick) {
       ...(spot ? [group('Text'), { label: `"${pick.text}"`, description: where(spot.file, spot.line), go: () => openAt(spot.file, spot.line, spot.column, spot.length) }] : []),
       ...(translations.length ? [group('Text')] : []),
       ...translations.map((h) => ({ label: `"${h.value.replace(/\s+/g, ' ')}"`, description: `${h.key} · ${where(h.file, h.line)}`, go: () => openAt(h.file, h.line, h.column, h.length) })),
+      ...(missing ? [group('Text'), { label: `$(info) ${missing}` }] : []),
+      ...(classes.length ? [group('Class names')] : []),
+      ...classes.map((c) => ({ label: c.value, description: where(c.file, c.line), go: () => openAt(c.file, c.line, c.column, c.length) })),
       ...(decls.length ? [group(`Style · ${rule.selector}${rule.shared ? ' (shared: restyles other elements too)' : ''}`)] : []),
       ...decls.map((d) => ({ label: `${d.prop}: ${d.value}`, description: where(rule.file, d.line), go: () => openAt(rule.file, d.line, d.column, d.length) })),
       ...(rule && !decls.length ? [group('Style'), { label: rule.selector, description: where(rule.file, rule.line), go: () => openAt(rule.file, rule.line, 1) }] : []),
@@ -232,9 +246,12 @@ async function openCode(pick) {
       ...(await Promise.all(chain.map(async (c) => ({ label: c.name ? `where <${c.name}> is used` : 'where this component is used', description: where(c.file, c.line), detail: await lineText(c.file, c.line), go: () => openAt(c.file, c.line, c.column) })))),
     ];
     const choices = targets.filter((t) => t.go);
-    if (choices.length === 1) return choices[0].go();
+    if (choices.length === 1) {
+      if (missing) vscode.window.setStatusBarMessage(missing, 6000);
+      return choices[0].go();
+    }
     const chosen = await vscode.window.showQuickPick(targets, { placeHolder: 'Change the text, a style value, or open the code' });
-    if (chosen) await chosen.go();
+    await chosen?.go?.();
     return;
   }
   const found = await locate(pick.components);
@@ -281,9 +298,8 @@ async function mentionFile(file, line) {
   }
 }
 
-// Mentions only files the project already has: the element's source line, where its component is used, and the CSS rule.
-async function mention(pick) {
-  const rel = (f, line) => vscode.workspace.asRelativePath(f) + (line ? `:${line}` : '');
+// Only files the project already has: the element's source line, where its component is used, its translation and the CSS rule.
+async function mentionsFor(pick) {
   const mentions = [];
   const exact = await resolveSource(pick, false);
   if (exact) {
@@ -304,6 +320,34 @@ async function mention(pick) {
   }
   const rule = await resolveRule(pick, false);
   if (rule) mentions.push(rule);
+  return mentions;
+}
+
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Claude Code takes only file mentions from other extensions, so the note is pasted, and only once a Claude tab is
+// the active one: anywhere else it could land in a source file.
+async function addNote(note) {
+  const inClaude = () => /claudeVSCodePanel/.test(vscode.window.tabGroups.activeTabGroup.activeTab?.input?.viewType || '');
+  for (let i = 0; i < 10 && !inClaude(); i++) await pause(100);
+  const before = await vscode.env.clipboard.readText();
+  if (!inClaude()) {
+    await vscode.env.clipboard.writeText(note);
+    vscode.window.showInformationMessage('Element to Claude: your note is on the clipboard. Paste it into Claude after the mentions.');
+    return;
+  }
+  await vscode.env.clipboard.writeText(` ${note}`);
+  await vscode.commands.executeCommand('editor.action.clipboardPasteAction');
+  // The panel reads the clipboard after the command has returned.
+  await pause(300);
+  await vscode.env.clipboard.writeText(before);
+}
+
+async function mention({ note, picks }) {
+  const perPick = [];
+  for (const pick of picks) perPick.push(await mentionsFor(pick));
+  const label = (m) => vscode.workspace.asRelativePath(m.file) + (m.line ? `:${m.line}` : '');
+  const mentions = [...new Map(perPick.flat().map((m) => [label(m), m])).values()];
   if (!mentions.length) throw new Error('no source file or stylesheet in this project matches it');
 
   try {
@@ -312,10 +356,24 @@ async function mention(pick) {
   } catch (err) {
     // These Claude Code commands are internal and could be renamed, so say what to mention by hand.
     log.appendLine(`mention failed: ${err.message}`);
-    const text = mentions.map((m) => `@${rel(m.file, m.line)}`).join(' ');
-    await vscode.env.clipboard.writeText(text);
+    const text = mentions.map((m) => `@${label(m)}`).join(' ');
+    await vscode.env.clipboard.writeText(note ? `${text} ${note}` : text);
     throw new Error(`couldn't reach the Claude panel. Paste ${text} from your clipboard into Claude.`);
   }
+  if (note) await addNote(note);
+  const missed = perPick.filter((m) => !m.length).length;
+  return missed ? { missed } : {};
+}
+
+// The key and other languages of translated text, for the label while hovering.
+async function peek(pick) {
+  const exact = pick.text && (await resolveSource(pick, false));
+  if (!exact) return {};
+  const chain = await resolveChain(pick);
+  if (await textSpot(pick, exact, chain)) return {};
+  const { certain, hits } = await translationSpots(pick, exact, chain);
+  if (!certain) return {};
+  return { translation: [hits[0].key, ...hits.filter((h) => !h.matches).map((h) => `"${h.value}"`)].join(' · ') };
 }
 
 const lastFocused = () => (vscode.window.state.focused ? Date.now() : focusedAt);
@@ -373,7 +431,7 @@ async function openWithPicker() {
   await openInBrowser(`http://localhost:${proxies.get(targetPort).port}/`);
 }
 
-const RUN = { pick: mention, open: openCode, css: openCss };
+const RUN = { pick: mention, open: openCode, css: openCss, peek };
 
 const handle = createHandler({
   pickerJs: PICKER_JS,

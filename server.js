@@ -1,9 +1,13 @@
 // The extension's own HTTP endpoint that pages send picks to. No vscode import, so server.test.js runs under plain node.
-const { isAllowedOrigin, isAllowedHost, parsePick, chooseTarget, cleanLogLine } = require('./core');
+const { isAllowedOrigin, isAllowedHost, parsePick, parsePicks, chooseTarget, cleanLogLine } = require('./core');
 
-const MAX_BODY = 256 * 1024;
+// Ten elements with their React stacks.
+const MAX_BODY = 1024 * 1024;
 
-// run(kind, pick) does the editor work for a 'pick', 'open' or 'css'; ownPort() is this window's port right now.
+// Raised when what a page sends changes. After an update, windows that haven't reloaded still run the old version and would refuse it.
+const PROTOCOL = 2;
+
+// run(kind, pick) does the editor work for a 'pick' (a note and several elements), 'open', 'css' or 'peek', and may return something for the page; ownPort() is this window's port right now.
 function createHandler({ pickerJs, ports, ownPort, lastFocused, log, run, onError }) {
   let queue = Promise.resolve();
 
@@ -25,17 +29,17 @@ function createHandler({ pickerJs, ports, ownPort, lastFocused, log, run, onErro
     if (!isAllowedOrigin(origin)) return send(403, '{"error":"bad origin"}');
     if (req.method === 'OPTIONS') return send(204, '');
     if (req.method === 'GET' && req.url === '/status') {
-      return send(200, JSON.stringify({ focusedAt: lastFocused() }));
+      return send(200, JSON.stringify({ focusedAt: lastFocused(), protocol: PROTOCOL }));
     }
     if (req.method === 'GET' && req.url === '/target') {
       const probe = (p) =>
         fetch(`http://127.0.0.1:${p}/status`, { headers: { Origin: 'http://localhost' }, signal: AbortSignal.timeout(300) })
           .then((r) => r.json())
-          .then((s) => s.focusedAt);
+          .then((s) => (s.protocol === PROTOCOL ? s.focusedAt : -1));
       chooseTarget(ownPort(), lastFocused(), ports, probe).then((target) => send(200, JSON.stringify({ port: target })));
       return;
     }
-    if (req.method !== 'POST' || !['/pick', '/open', '/css', '/log'].includes(req.url)) return send(404, '{"error":"not found"}');
+    if (req.method !== 'POST' || !['/pick', '/open', '/css', '/peek', '/log'].includes(req.url)) return send(404, '{"error":"not found"}');
 
     let body = '';
     let tooBig = false;
@@ -55,13 +59,16 @@ function createHandler({ pickerJs, ports, ownPort, lastFocused, log, run, onErro
       }
       let pick;
       try {
-        pick = parsePick(JSON.parse(body));
+        pick = (req.url === '/pick' ? parsePicks : parsePick)(JSON.parse(body));
       } catch {
         return send(400, '{"error":"invalid pick"}');
       }
+      const answer = (result) => send(200, JSON.stringify({ ok: true, ...result }));
+      // A hover: it opens nothing, so it doesn't wait its turn, and its failure is nobody's concern.
+      if (req.url === '/peek') return run('peek', pick).then(answer, () => answer());
       // One at a time: each mention needs the active editor to itself.
       queue = queue.then(() => run(req.url.slice(1), pick)).then(
-        () => send(200, '{"ok":true}'),
+        answer,
         (err) => {
           onError(err);
           send(500, JSON.stringify({ error: err.message }));

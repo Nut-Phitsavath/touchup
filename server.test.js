@@ -3,15 +3,17 @@ const assert = require('node:assert');
 const http = require('http');
 const { createHandler } = require('./server');
 
-const PICK = JSON.stringify({ url: 'http://localhost:3000/', selector: 'button', tag: 'button' });
+const ONE = { url: 'http://localhost:3000/', selector: 'button', tag: 'button' };
+// A click sends a list with a note; Alt+click and hovering send one element.
+const bodyFor = (path) => JSON.stringify(path === '/pick' ? { note: 'bigger', picks: [ONE] } : ONE);
 
-async function setup(t) {
+async function setup(t, run = async () => {}) {
   const runs = [];
-  const handle = createHandler({ pickerJs: 'console.log(1)', ports: [], ownPort: () => 0, lastFocused: () => 0, log() {}, run: async (kind, pick) => runs.push({ kind, pick }), onError() {} });
+  const handle = createHandler({ pickerJs: 'console.log(1)', ports: [], ownPort: () => 0, lastFocused: () => 0, log() {}, run: async (kind, pick) => (runs.push({ kind, pick }), run(kind)), onError() {} });
   const server = http.createServer(handle);
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => server.close());
-  const post = (path, headers) => fetch(`http://127.0.0.1:${server.address().port}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: PICK });
+  const post = (path, headers) => fetch(`http://127.0.0.1:${server.address().port}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: bodyFor(path) });
   return { runs, post, port: server.address().port };
 }
 
@@ -33,7 +35,8 @@ test('a pick from a localhost page reaches the editor', async (t) => {
   const res = await post('/pick', { Origin: 'http://localhost:5300' });
   assert.equal(res.status, 200);
   assert.equal(runs[0].kind, 'pick');
-  assert.equal(runs[0].pick.selector, 'button');
+  assert.equal(runs[0].pick.note, 'bigger');
+  assert.equal(runs[0].pick.picks[0].selector, 'button');
 });
 
 test('alt+click asks for the code instead of a mention', async (t) => {
@@ -53,4 +56,34 @@ test('alt+shift+click asks for the stylesheet rule', async (t) => {
   const { runs, post } = await setup(t);
   await post('/css', { Origin: 'http://localhost:5300' });
   assert.equal(runs[0].kind, 'css');
+});
+
+test('what the editor answers goes back to the page', async (t) => {
+  const { post } = await setup(t, async () => ({ missed: 1 }));
+  assert.deepEqual(await (await post('/pick', { Origin: 'http://localhost:5300' })).json(), { ok: true, missed: 1 });
+});
+
+test('a hover lookup does not wait for a list that is open in the editor', async (t) => {
+  let close;
+  t.after(() => close?.());
+  const { post } = await setup(t, (kind) => (kind === 'open' ? new Promise((r) => (close = r)) : Promise.resolve({ translation: 'x' })));
+  const list = post('/open', { Origin: 'http://localhost:5300' });
+  assert.equal((await (await post('/peek', { Origin: 'http://localhost:5300' })).json()).translation, 'x');
+  close();
+  await list;
+});
+
+test('a window still running an older version of the extension is never the target', async (t) => {
+  const listen = async (handler) => {
+    const server = http.createServer(handler);
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    t.after(() => server.close());
+    return server.address().port;
+  };
+  const make = (own, ports, focusedAt) => createHandler({ pickerJs: '', ports, ownPort: () => own(), lastFocused: () => focusedAt, log() {}, run: async () => {}, onError() {} });
+  const old = await listen((req, res) => res.end('{"focusedAt":300}'));
+  const same = await listen(make(() => same, [], 200));
+  const own = await listen(make(() => own, [old, same], 100));
+  const res = await fetch(`http://127.0.0.1:${own}/target`, { headers: { Origin: 'http://localhost:5300' } });
+  assert.deepEqual(await res.json(), { port: same });
 });

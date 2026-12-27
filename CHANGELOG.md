@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.0
+
+- A click now opens a small box: type what should change and press Enter, and Claude's input gets the lines and your note. Enter alone sends just the lines. Shift+click marks several elements to send together.
+- Translated text is found in your translation files, confirmed by the key your code names. Resting on it shows the key and the other languages.
+- Alt+click finds text beside an icon, wrapped over lines or written with `&amp;`, and never selects part of a tag or handler name. It says so when the text isn't in the project.
+- Alt+click offers Tailwind class strings when no CSS rule of the element's own is found.
+- Nested CSS and SCSS rules are found, and commented-out ones are skipped.
+- Picking works on disabled buttons, in dialogs, in shadow DOM and on `forwardRef` and `memo` components. Clicking an icon picks its button.
+- Next.js 16.4: exact lines work again.
+- "Other port…" is always offered, a pick no longer closes your preview tab, and `dist-…` folders are skipped.
+
 ## 1.0.1
 
 - The listing now says this is an unofficial extension, not affiliated with Anthropic, and shows the README's shorter layout.

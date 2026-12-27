@@ -34,7 +34,7 @@ async function mentionsFor(pick) {
 (async () => {
   let resolvePick;
   const picked = new Promise((r) => (resolvePick = r));
-  const handle = createHandler({ pickerJs: fs.readFileSync(path.join(root, 'picker.js')), ports: [], ownPort: () => own, lastFocused: () => 0, log() {}, run: async (kind, pick) => resolvePick(pick), onError() {} });
+  const handle = createHandler({ pickerJs: fs.readFileSync(path.join(root, 'picker.js')), ports: [], ownPort: () => own, lastFocused: () => 0, log() {}, run: async (kind, pick) => kind === 'pick' && resolvePick(pick.picks[0]), onError() {} });
   const ep = http.createServer(handle);
   await new Promise((r) => ep.listen(0, '127.0.0.1', r));
   const own = ep.address().port;
@@ -119,6 +119,9 @@ async function mentionsFor(pick) {
   await sleep(700);
   await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', clickCount: 1 });
   await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', clickCount: 1 });
+  // The note box opens; Enter sends.
+  await sleep(700);
+  await key('Enter', 'Enter', 13);
   const mentions = await mentionsFor(await picked);
   await sleep(500);
   await caption(`Claude gets  ${mentions.join('  ')}`);

@@ -33,6 +33,8 @@ function parsePick(raw) {
     source: oneLine(raw.source, 300),
     // Only used to find the text in the source for Alt+click; it is never sent to Claude.
     text: oneLine(raw.text, 120),
+    // Only used to tell which class strings in the code end up on the element.
+    classes: oneLine(raw.classes, 2000),
     stack: typeof raw.stack === 'string' ? raw.stack.slice(0, 4000) : '',
     owners: (Array.isArray(raw.owners) ? raw.owners : [])
       .filter((o) => o && typeof o.name === 'string' && typeof o.stack === 'string')
@@ -43,6 +45,12 @@ function parsePick(raw) {
       .slice(0, 5)
       .map((r) => ({ file: oneLine(r.file, 500), selector: oneLine(r.selector, 300), shared: r.shared === true })),
   };
+}
+
+// What a click sends: the marked elements and what the user typed about them.
+function parsePicks(raw) {
+  if (!Array.isArray(raw?.picks) || !raw.picks.length) throw new Error('invalid pick');
+  return { note: oneLine(raw.note, 1000), picks: raw.picks.slice(0, 10).map(parsePick) };
 }
 
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -202,4 +210,31 @@ function ruleDeclarations(source, line) {
   return decls;
 }
 
-module.exports = { isAllowedOrigin, isAllowedHost, parsePick, chooseTarget, cleanLogLine, findComponent, isProjectSource, parseSource, findRuleLine, findText, ruleDeclarations };
+// The class strings in the opening tag of the element at a position (1-based) that share a class with the element on the page,
+// as { value, line, column, length }: className="a b", and the strings inside className={cn('a b', ...)}.
+function findClasses(source, line, column, classes) {
+  const wanted = new Set(classes.split(/\s+/).filter(Boolean));
+  const start = source.split('\n').slice(0, line - 1).reduce((n, l) => n + l.length + 1, 0) + column - 1;
+  const attribute = /\bclass(?:Name)?=/g;
+  attribute.lastIndex = start;
+  const at = attribute.exec(source);
+  // Past the opening tag, the attribute belongs to a child or to the next element.
+  if (!at || /(?<!=)>\s*[<{\w]/.test(source.slice(start, at.index))) return [];
+  const found = [];
+  let depth = 0;
+  for (const m of source.slice(at.index + at[0].length).matchAll(/"([^"\n]*)"|'([^'\n]*)'|`([^`$]*)`|[{}]/g)) {
+    if (m[0] === '{') depth++;
+    else if (m[0] === '}') depth--;
+    else {
+      const value = m[1] ?? m[2] ?? m[3];
+      if (value.split(/\s+/).some((c) => wanted.has(c))) {
+        const before = source.slice(0, at.index + at[0].length + m.index + 1).split('\n');
+        found.push({ value, line: before.length, column: before.at(-1).length + 1, length: value.length });
+      }
+    }
+    if (depth <= 0) break;
+  }
+  return found;
+}
+
+module.exports = { parsePicks, findClasses, isAllowedOrigin, isAllowedHost, parsePick, chooseTarget, cleanLogLine, findComponent, isProjectSource, parseSource, findRuleLine, findText, ruleDeclarations };

@@ -25,6 +25,21 @@
       * { box-sizing: border-box; font: 12px/1.4 ui-monospace, Consolas, Menlo, monospace; }
       #box { position: fixed; display: none; background: rgba(111, 168, 220, .55); outline: 1px solid #1a73e8; }
       #label { position: fixed; display: none; max-width: min(420px, calc(100vw - 16px)); padding: 3px 7px; border-radius: 3px; background: #202124; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      #hint { color: #a8c7fa; font-family: system-ui, sans-serif; overflow: hidden; text-overflow: ellipsis; }
+      .mark { position: fixed; outline: 2px solid #1a73e8; }
+      .mark b { position: absolute; left: -2px; top: -18px; min-width: 18px; height: 18px; padding: 0 5px; background: #1a73e8; color: #fff; text-align: center; line-height: 18px; }
+      #note { position: fixed; display: none; width: min(360px, calc(100vw - 16px)); padding: 8px; border: 1px solid #5f6368; border-radius: 4px; background: #202124; color: #e8eaed; pointer-events: auto; }
+      #chips { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+      #note button { min-height: 28px; padding: 0 8px; border: 1px solid #5f6368; border-radius: 3px; background: none; color: #e8eaed; cursor: pointer; }
+      #chips button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      #note button:hover { background: #3c4043; }
+      #note :focus-visible { outline: 2px solid #8ab4f8; outline-offset: 1px; }
+      #row { display: flex; gap: 6px; }
+      #note-text { flex: 1; min-width: 0; height: 36px; padding: 0 8px; border: 1px solid #5f6368; border-radius: 3px; background: #131314; color: #fff; font: 14px/1.5 system-ui, sans-serif; }
+      #note-text::placeholder { color: #9aa0a6; opacity: 1; }
+      #note #send { min-height: 36px; border-color: #1a73e8; background: #1a73e8; color: #fff; }
+      #note #send:hover { background: #1967d2; }
+      @media (pointer: coarse) { #note button, #note-text { min-height: 44px; font-size: 16px; } }
       #toast { position: fixed; right: 12px; bottom: 60px; display: none; max-width: calc(100vw - 24px); padding: 6px 10px; border-radius: 3px; background: #202124; color: #fff; }
       #toast.error { background: #b3261e; }
       #toggle { position: fixed; right: 12px; bottom: 12px; height: 40px; padding: 0 12px; display: flex; align-items: center; gap: 8px; border: 1px solid #5f6368; border-radius: 4px; background: #202124; color: #e8eaed; cursor: pointer; pointer-events: auto; }
@@ -32,8 +47,12 @@
       #toggle:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px; }
       #toggle[aria-pressed="true"] { background: #1a73e8; border-color: #1a73e8; color: #fff; }
     </style>
-    <div id="box"></div><div id="label"></div><div id="toast" role="status"></div>
-    <button id="toggle" type="button" aria-pressed="false" title="Alt+Shift+X also works. Shift+click to pick several. Alt+click opens the code, Alt+Shift+click its CSS. ↑ or Alt+scroll picks the parent, ↓ goes back.">
+    <div id="marks"></div><div id="box"></div><div id="label"></div><div id="toast" role="status"></div>
+    <div id="note" role="dialog" aria-label="Send to Claude">
+      <div id="chips"></div>
+      <div id="row"><input id="note-text" type="text" maxlength="1000" autocomplete="off" aria-label="Note for Claude" placeholder="What should change? (optional)"><button id="send" type="button">Send ↵</button></div>
+    </div>
+    <button id="toggle" type="button" aria-pressed="false" title="Alt+Shift+X also works. Click, type a note, Enter sends. Shift+click to pick several. Alt+click opens the code, Alt+Shift+click its CSS. ↑ or Alt+scroll picks the parent, ↓ goes back.">
       <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M2.5 10v3.5H6"/><path d="M8 8l6 2-2.5 1.5L10 14z" fill="currentColor"/></svg>
       <span id="toggle-text">Pick for Claude</span>
     </button>`;
@@ -42,6 +61,8 @@
   const label = $('label');
   const toast = $('toast');
   const toggle = $('toggle');
+  const note = $('note');
+  const noteText = $('note-text');
 
   const crosshair = new CSSStyleSheet();
   crosshair.replaceSync('* { cursor: crosshair !important; }');
@@ -53,6 +74,8 @@
   const isOurs = (e) => e.composedPath().includes(host);
   // The element under the event, also inside a shadow root, where e.target only names the element that holds the root.
   const targetOf = (e) => (e.composedPath()[0] instanceof Element ? e.composedPath()[0] : null);
+  // An icon inside a button or link stands for the button: nobody means the <svg>.
+  const meant = (el) => (el?.closest('svg') && el.closest('button, a, summary, label, [role="button"]')) || el;
   const parentOf = (n) => n.parentElement || n.getRootNode().host || null;
 
   // The browser paints modal dialogs and popovers above any z-index, latest on top, so the picker is one too and goes back on top after each.
@@ -217,7 +240,7 @@
 
   // Only what finds the element in the code. The text is used to find where it is written and is never sent to Claude.
   function snapshot(el) {
-    return { url: location.href, selector: selectorFor(el), tag: el.tagName.toLowerCase(), text: ownText(el), rules: cssRules(el), ...frameworkInfo(el) };
+    return { url: location.href, selector: selectorFor(el), tag: el.tagName.toLowerCase(), text: ownText(el), classes: el.getAttribute('class') || '', rules: cssRules(el), ...frameworkInfo(el) };
   }
 
   function say(message, isError) {
@@ -228,21 +251,147 @@
     toastTimer = setTimeout(() => (toast.style.display = 'none'), isError ? 6000 : 2500);
   }
 
-  // mode is 'pick' (mention in Claude), 'open' (the JSX) or 'css' (the stylesheet rule).
-  const WORDS = { pick: ['Mentioned in Claude', 'mention'], open: ['Opening the code for', 'open the code for'], css: ['Opening the CSS for', 'open the CSS for'] };
-  async function send(el, mode) {
-    const name = describe(el);
-    const [done, verb] = WORDS[mode];
-    if (mode !== 'pick') say(`${done} ${name}`);
+  // mode is 'pick' (mention in Claude), 'open' (the JSX), 'css' (the stylesheet rule) or 'peek' (what is known about its text).
+  async function post(mode, body) {
+    const { port } = await api('/target').then((r) => r.json());
+    const res = await fetch(`http://127.0.0.1:${port}/${mode}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const answer = await res.json();
+    if (!res.ok) throw new Error(answer.error || `HTTP ${res.status}`);
+    return answer;
+  }
+
+  async function openInEditor(el, mode) {
+    const what = `${mode === 'css' ? 'the CSS' : 'the code'} for ${describe(el)}`;
+    say(`Opening ${what}`);
     try {
-      const { port } = await api('/target').then((r) => r.json());
-      const res = await fetch(`http://127.0.0.1:${port}/${mode}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(snapshot(el)) });
-      if (!res.ok) throw new Error((await res.json()).error || `HTTP ${res.status}`);
-      if (mode === 'pick') say(`${done}: ${name}`);
-      report(`${mode} ${name}`);
+      await post(mode, snapshot(el));
+      report(`${mode} ${describe(el)}`);
     } catch (err) {
-      say(`Could not ${verb} ${name}: ${err.message}`, true);
-      report(`${mode} failed ${name}: ${err.message}`);
+      say(`Could not open ${what}: ${err.message}`, true);
+      report(`${mode} failed ${describe(el)}: ${err.message}`);
+    }
+  }
+
+  // The elements to send: { el, name, pick, mark }. pick is taken at the click, since a re-render can replace the element.
+  let marked = [];
+  let sending = false;
+
+  // A modal dialog makes everything outside it unusable, and many others pull focus back in, so the box has to sit in the element's dialog.
+  function moveInto(parent) {
+    if (host.parentElement === parent) return;
+    parent.appendChild(host);
+    raise();
+    // The app can remove its dialog with the box still in it.
+    if (parent === document.documentElement) removed.disconnect();
+    else removed.observe(document, { subtree: true, childList: true });
+  }
+  const removed = new MutationObserver(() => {
+    if (host.isConnected) return;
+    moveInto(document.documentElement);
+    if (marked.length) showMarks();
+  });
+  function dialogOf(el) {
+    for (let n = el; n; n = parentOf(n)) if (n.matches('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]')) return n;
+    return document.documentElement;
+  }
+
+  function placeMarks() {
+    let last = null;
+    for (const { el, mark } of marked) {
+      const r = el.getBoundingClientRect();
+      mark.style.display = el.isConnected ? 'block' : 'none';
+      Object.assign(mark.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+      if (el.isConnected) last = r;
+    }
+    if (!last) return;
+    // Below the last element, or above it, but always clear of the picker button. On a phone it would cover what you
+    // want to mark next, so there it stays at the bottom.
+    const h = note.offsetHeight;
+    const lowest = innerHeight - h - 60;
+    const top = innerWidth < 480 ? lowest : last.bottom + 8 <= lowest ? last.bottom + 8 : last.top - h - 26;
+    note.style.top = `${Math.max(8, Math.min(top, lowest))}px`;
+    note.style.left = `${Math.max(8, Math.min(last.left, innerWidth - note.offsetWidth - 8))}px`;
+  }
+
+  function showMarks() {
+    $('marks').replaceChildren(...marked.map((m) => m.mark));
+    $('chips').replaceChildren(
+      ...marked.map((m, i) => {
+        m.mark.firstChild.textContent = i + 1;
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.textContent = `${i + 1} ${m.name} ×`;
+        chip.setAttribute('aria-label', `Remove ${i + 1}, ${m.name}`);
+        chip.addEventListener('click', () => unmark(m));
+        return chip;
+      }),
+    );
+    note.style.display = marked.length ? 'block' : 'none';
+    if (!marked.length) {
+      noteText.value = '';
+      moveInto(document.documentElement);
+      return;
+    }
+    placeMarks();
+    noteText.focus({ preventScroll: true });
+  }
+  function unmark(m) {
+    marked = marked.filter((x) => x !== m);
+    showMarks();
+  }
+
+  function markElement(el, again) {
+    const known = marked.find((m) => m.el === el);
+    if (known) return again ? unmark(known) : showMarks();
+    if (marked.length === 10) return say('Ten elements is the most for one message', true);
+    const mark = document.createElement('div');
+    mark.className = 'mark';
+    mark.appendChild(document.createElement('b'));
+    marked.push({ el, name: describe(el), pick: snapshot(el), mark });
+    moveInto(dialogOf(el));
+    showMarks();
+  }
+
+  async function sendMarked() {
+    if (sending || !marked.length) return;
+    sending = true;
+    const names = marked.length === 1 ? marked[0].name : `${marked.length} elements`;
+    setPicking(false);
+    say(`Sending ${names} to Claude`);
+    try {
+      const { missed } = await post('pick', { note: noteText.value, picks: marked.map((m) => m.pick) });
+      marked = [];
+      showMarks();
+      say(missed ? `Mentioned in Claude, but ${missed} of ${names} could not be found in the code` : `Mentioned in Claude: ${names}`);
+      report(`pick ${names}`);
+    } catch (err) {
+      // The box stays, so the note isn't lost.
+      say(`Could not mention ${names}: ${err.message}`, true);
+      report(`pick failed ${names}: ${err.message}`);
+    }
+    sending = false;
+  }
+
+  // What the editor knows about an element's text, asked once the mouse rests on it.
+  const hints = new WeakMap();
+  let restTimer;
+  function showHint(el) {
+    const hint = hints.get(el);
+    if (hint) {
+      const line = document.createElement('div');
+      line.id = 'hint';
+      line.textContent = hint;
+      label.appendChild(line);
+      return;
+    }
+    clearTimeout(restTimer);
+    if (hint === undefined && ownText(el)) {
+      restTimer = setTimeout(async () => {
+        hints.set(el, '');
+        const { translation } = await post('peek', snapshot(el)).catch(() => ({}));
+        hints.set(el, translation || '');
+        if (translation && current === el) highlight(el);
+      }, 250);
     }
   }
 
@@ -253,6 +402,7 @@
     const name = frameworkInfo(el).components[0];
     label.textContent = `${describe(el)}  ${Math.round(r.width)}×${Math.round(r.height)}${name ? `  <${name}>` : ''}`;
     label.style.display = 'block';
+    showHint(el);
     const h = label.offsetHeight;
     label.style.left = `${Math.max(8, Math.min(r.left, innerWidth - label.offsetWidth - 8))}px`;
     label.style.top = `${r.top - h - 6 >= 0 ? r.top - h - 6 : Math.min(r.bottom + 6, innerHeight - h - 8)}px`;
@@ -266,6 +416,7 @@
     document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== crosshair).concat(on ? [crosshair] : []);
     report(`picking ${on ? 'on' : 'off'}`);
     if (!on) {
+      clearTimeout(restTimer);
       current = hovered = null;
       box.style.display = label.style.display = 'none';
     }
@@ -299,7 +450,7 @@
     if (!picking || isOurs(e)) return;
     const el = targetOf(e);
     // Only a new element under the mouse resets the level, so a small move keeps a chosen parent.
-    if (el && el !== hovered) highlight((hovered = el));
+    if (el && el !== hovered) highlight(meant((hovered = el)));
   }, true);
 
   // up: one level out, stopping at <body>. down: one level back toward the hovered element.
@@ -315,7 +466,7 @@
   }
 
   // A notch on a mouse wheel is one level; a trackpad sends many small events, so steps are spaced out.
-  let lastClimb = 0;
+  let lastClimb = -Infinity;
   addEventListener('wheel', (e) => {
     if (!picking || !e.altKey || !current) return;
     e.preventDefault();
@@ -326,11 +477,12 @@
 
   function pickAt(e) {
     // A level chosen with ↑ or Alt+scroll wins over the element right under the mouse.
-    const el = current && e.composedPath().includes(current) ? current : targetOf(e) || current;
+    const el = current && e.composedPath().includes(current) ? current : meant(targetOf(e)) || current;
     if (!el) return;
-    // Alt+Shift+click opens the CSS, so Shift only keeps picking on for plain mentions.
+    // Alt+Shift+click opens the CSS, so Shift only keeps picking on for plain picks.
     if (!e.shiftKey || e.altKey) setPicking(false);
-    send(el, e.altKey ? (e.shiftKey ? 'css' : 'open') : 'pick');
+    if (e.altKey) openInEditor(el, e.shiftKey ? 'css' : 'open');
+    else markElement(el, e.shiftKey);
   }
 
   addEventListener('click', (e) => {
@@ -349,18 +501,32 @@
     if (e.altKey && e.shiftKey && e.code === 'KeyX') {
       e.preventDefault();
       setPicking(!picking);
-    } else if (e.key === 'Escape' && picking) {
+    } else if (e.key === 'Escape' && (picking || marked.length)) {
       e.preventDefault();
       e.stopImmediatePropagation();
       setPicking(false);
+      marked = [];
+      showMarks();
     } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && picking && current) {
       e.preventDefault();
       e.stopImmediatePropagation();
       climb(e.key === 'ArrowUp');
+    } else if (e.composedPath().includes(note)) {
+      // Typing a note must not trigger the app's shortcuts.
+      e.stopImmediatePropagation();
+      if (e.key === 'Enter' && !e.isComposing && e.composedPath()[0] === noteText) sendMarked();
     }
   }, true);
 
-  addEventListener('scroll', () => current && highlight(current), { capture: true, passive: true });
+  for (const type of ['keyup', 'keypress']) addEventListener(type, (e) => e.composedPath().includes(note) && e.stopImmediatePropagation(), true);
+
+  const follow = () => {
+    if (current) highlight(current);
+    placeMarks();
+  };
+  addEventListener('scroll', follow, { capture: true, passive: true });
+  addEventListener('resize', follow);
+  $('send').addEventListener('click', sendMarked);
   toggle.addEventListener('click', () => setPicking(!picking));
 
   host.popover = 'manual';

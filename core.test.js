@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { isAllowedOrigin, isAllowedHost, parsePick, chooseTarget, cleanLogLine, findComponent, isProjectSource, parseSource, findRuleLine, findText, ruleDeclarations } = require('./core');
+const { isAllowedOrigin, isAllowedHost, parsePick, chooseTarget, cleanLogLine, findComponent, isProjectSource, parseSource, findRuleLine, findText, ruleDeclarations, parsePicks, findClasses } = require('./core');
 
 const valid = { url: 'http://localhost:3000/', selector: 'main > button.save', tag: 'button', components: ['SaveButton'], source: null };
 
@@ -258,4 +258,25 @@ test('ruleDeclarations is not thrown off by // comments', () => {
 test('isProjectSource skips build folders with a suffix, not source folders that only look similar', () => {
   assert.equal(isProjectSource('dist-live/assets/index-CkdgZ66A.js'), false);
   assert.equal(isProjectSource('src/distance/map.ts'), true);
+});
+
+test('parsePicks takes a note and up to ten picks', () => {
+  const one = { selector: 'b', classes: 'h-12 px-4' };
+  const r = parsePicks({ note: '  make this\n bigger ', picks: Array(12).fill(one) });
+  assert.equal(r.note, 'make this bigger');
+  assert.equal(r.picks.length, 10);
+  assert.equal(r.picks[0].classes, 'h-12 px-4');
+  assert.equal(parsePicks({ picks: [one] }).note, '');
+  for (const bad of [null, {}, { picks: [] }, { picks: 'x' }, { picks: [{}] }]) assert.throws(() => parsePicks(bad));
+});
+
+test('findClasses finds the class strings in an element that end up on the page', () => {
+  const src = ['<Button', "  className={cn('h-12 px-4', wide && \"w-full\", `gap-2`)}", '  title="px-4"', '>', '  <i className="px-4" />', '</Button>'].join('\n');
+  assert.deepEqual(findClasses(src, 1, 1, 'h-12 px-4 gap-2 text-sm'), [
+    { value: 'h-12 px-4', line: 2, column: 18, length: 9 },
+    { value: 'gap-2', line: 2, column: 49, length: 5 },
+  ]);
+  assert.deepEqual(findClasses('<div><b class="a b">x</b></div>', 1, 6, 'b'), [{ value: 'a b', line: 1, column: 16, length: 3 }]);
+  assert.deepEqual(findClasses('<b className={styles.card}>x</b>', 1, 1, '_card_1x'), []);
+  assert.deepEqual(findClasses('<b className="">x</b>', 1, 1, ''), []);
 });
