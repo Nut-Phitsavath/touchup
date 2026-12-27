@@ -19,7 +19,7 @@ The page script is `steps.js`, `panel.js` and `picker.js` joined by `pickerSourc
 
 ## Demo GIF
 
-`docs/demo.gif` is the browser clip from `npm run demo:gif` (written to `docs/demo-browser.gif`; needs the playground running, Chrome and ffmpeg), followed by two screen recordings in Cursor: the pick landing in Claude Code, and the Alt+click list opening a CSS value.
+`docs/demo.gif` is a recording of VS Code with the page on the left and its CSS file on the right: change a value, change a shared value for all, rewrite words, send an element to Claude Code. `npm run demo:gif` makes a separate clip of the browser only (`docs/demo-browser.gif`; needs the playground running, Chrome and ffmpeg).
 
 ## Release
 

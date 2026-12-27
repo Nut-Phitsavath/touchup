@@ -4,7 +4,7 @@
 
 Click an element on your localhost page and fix it there. Change its words, a CSS value or a Tailwind class, see it at once, and save it to your code. For anything bigger, type a note: Claude Code gets @-mentions of the exact lines behind the element. No screenshots, no describing which button you mean.
 
-![Hover an element to see its React component, press ↑ to pick the parent, click to @-mention it in Claude Code, then Alt+click to change a CSS value yourself](docs/demo.gif)
+![Click a button on the page and change its colour, change the corners of every button at once, rewrite words by double-clicking, then send an element's exact lines to Claude Code](docs/demo.gif)
 
 ## What you need
 
@@ -49,7 +49,7 @@ Text set by a parent component is found where it's written: the "New" on a card 
 - Can't be changed in the box: words worked out while the app runs, such as names from a database; classes written outside the tag, such as shadcn's `buttonVariants`; Sass variables; and CSS in `@container` or `@scope`. A note still works for all of these.
 - Tailwind makes the CSS for a class once your code uses it. Most new sizes and colours are previewed anyway; for the others the box says that they show after saving.
 - Claude only gets @-mentions of lines in your own files, your note, and the values you tried.
-- Notes are pasted into the Claude tab, and your copied text is put back afterwards (a copied image isn't). With Claude in the side bar, the note waits on the clipboard for you to paste.
+- Notes are pasted into the Claude tab, and copied text is put back afterwards. A copied file or image is lost, so paste it first. With Claude in the side bar, the note waits on the clipboard for you to paste.
 - Your site opens on a different port (e.g. `localhost:5300` for 3000). Local storage, and links hardcoded to the old port, don't carry over.
 - In Cursor, use this button rather than Cursor's own add-to-chat, which sends to Cursor's chat.
 - With several editor windows open, a pick goes to the one you used last.
