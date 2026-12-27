@@ -4,7 +4,7 @@
 
 Click an element on your localhost page and fix it there. Change its words, a CSS value or a Tailwind class, see it at once, and save it to your code. For anything bigger, type a note: Claude Code gets @-mentions of the exact lines behind the element. No screenshots, no describing which button you mean.
 
-![Click a button on the page and change its colour, change the corners of every button at once, rewrite words by double-clicking, then send an element's exact lines to Claude Code](docs/demo.gif)
+![Centre a button from the bar, change its colour, drag the space between the cards, undo only the colour, then open Source Control with the commit message written, while the CSS file changes beside the page](docs/demo.gif)
 
 ## What you need
 
