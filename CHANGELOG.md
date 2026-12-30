@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.2
+
+- The edit window shows long text in full: the boxes wrap and grow as you type, instead of cutting it off on one line.
+- Editing a paragraph starts with the caret at its end, so the first key no longer replaces all of it.
+- The blue outline of a selected box is no longer cut off on the left.
+
 ## 1.4.1
 
 - New icon: a word with a typing cursor.
