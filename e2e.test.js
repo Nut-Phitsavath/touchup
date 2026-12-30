@@ -655,6 +655,28 @@ test('picking in a real browser', { skip, timeout: 120000 }, async (t) => {
     assert.deepEqual(asked.at(-1), ['undo', { undo: 'u1' }]);
   });
 
+  await t.test('words: a paragraph is shown whole, and typing starts at its end', async () => {
+    const long = 'A junior software developer with an interest in business, design and the small details that make a page pleasant to use every day.';
+    await open();
+    await evaluate(`(() => { const p = document.createElement('p'); p.id = 'long'; p.style.width = '300px'; p.textContent = ${JSON.stringify(long)}; document.body.prepend(p); })()`);
+    answer({ state: 'one', key: 'hero.paragraph', places: [place('s1', long, 'lib/i18n.tsx:13', 'en'), place('s2', 'ນັກພັດທະນາ', 'lib/i18n.tsx:214', 'lo')] });
+    await press('#long');
+    await until(async () => /Edit/.test(await fixText()), 'the words row');
+    await press1('Edit');
+    await typing();
+    const sizes = () => ui(`[...r.querySelectorAll('.field')].map((f) => [f.clientHeight, f.scrollHeight, f.scrollWidth - f.clientWidth])`);
+    const [first, second] = await sizes();
+    assert.ok(first[0] > 60 && first[0] >= first[1] && first[2] === 0, `cut off: ${first}`);
+    assert.ok(second[0] < 40, `too tall: ${second}`);
+    await type(' And tea.');
+    assert.equal(await text('#long'), `${long} And tea.`);
+    await ui(`(() => { const f = r.querySelectorAll('.field')[1]; f.focus(); f.value = 'one\\n  two'; f.dispatchEvent(new Event('input')); return true; })()`);
+    assert.equal((await fields())[1], 'one two');
+    await key('Enter', 'Enter', 13);
+    await until(async () => /Saved/.test(await fixText()), 'the save');
+    assert.deepEqual(saves().at(-1), [{ spot: 's1', value: `${long} And tea.` }, { spot: 's2', value: 'one two' }]);
+  });
+
   await t.test('words: a double-click types over them on the page without pressing the button there', async () => {
     answer(CANCEL);
     await open();

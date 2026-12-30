@@ -1,6 +1,6 @@
 // The part of the box that changes the page's words and styles. Runs inside your dev page, joined with picker.js by pickerSource.js.
 const PANEL_CSS = `
-  #fix { flex: 1; min-height: 0; margin-right: -8px; padding-right: 8px; overflow: auto; scrollbar-width: thin; scrollbar-color: #5f6368 transparent; }
+  #fix { flex: 1; min-height: 0; margin: 0 -8px 0 -4px; padding: 0 8px 0 4px; overflow: auto; scrollbar-width: thin; scrollbar-color: #5f6368 transparent; }
   #fix:not(:empty) { margin-top: 8px; padding-top: 6px; border-top: 1px solid #3c4043; }
   #fix p { margin: 0; color: #bdc1c6; font: 13px/1.5 system-ui, sans-serif; overflow-wrap: anywhere; }
   #fix p.bad { color: #f6aea9; }
@@ -49,12 +49,13 @@ const PANEL_CSS = `
   #fix .place { display: grid; width: 100%; min-height: 44px; margin-top: 4px; padding: 5px 8px; text-align: left; }
   #fix .place span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #fix label { display: grid; gap: 2px; margin-top: 6px; }
-  .field { width: 100%; height: 36px; padding: 0 8px; border: 1px solid #5f6368; border-radius: 3px; background: #131314; color: #fff; font: 14px/1.5 system-ui, sans-serif; }
+  .field { width: 100%; field-sizing: content; min-height: 36px; max-height: 190px; padding: 6px 8px; border: 1px solid #5f6368; border-radius: 3px; background: #131314; color: #fff; font: 14px/22px system-ui, sans-serif; overflow-wrap: anywhere; resize: none; scrollbar-width: thin; scrollbar-color: #5f6368 transparent; }
   #note.editing #row { display: none; }
   #over { position: fixed; display: none; margin: 0; padding: 0; border: 0; border-radius: 1px; outline: 2px solid #1a73e8; outline-offset: 3px; background: none; color: transparent; resize: none; overflow: hidden; white-space: pre; pointer-events: auto; }
   #over::selection { background: rgba(26, 115, 232, .35); color: transparent; }
   @media (pointer: coarse) {
-    .field, #fix .add { height: 44px; font-size: 16px; }
+    .field { min-height: 44px; padding-block: 9px; font-size: 16px; line-height: 24px; }
+    #fix .add { height: 44px; font-size: 16px; }
     #fix .value { height: 38px; font-size: 16px; }
     #fix .swatch { width: 32px; height: 32px; }
     #note #fix .step { display: block; width: 40px; }
@@ -1074,6 +1075,9 @@ function createPanel({ root, note, post, snapshot, textPlace, cascade, classes, 
     fix.querySelector('button').focus({ preventScroll: true });
   }
 
+  // The code holds the words on one line, so pasted line breaks become spaces.
+  const oneLine = (value) => value.replace(/\s*\n\s*/g, ' ');
+
   // together: one text for all the places, as for the same words in two files.
   function type(places, together = false) {
     const text = trimmed(node);
@@ -1083,12 +1087,22 @@ function createPanel({ root, note, post, snapshot, textPlace, cascade, classes, 
     const fields = (together ? places.slice(0, 1) : places).map((p, i) => {
       const label = make('label');
       label.append(make('span', 'where', [p.lang, together ? places.map((q) => q.where).join(', ') : p.where].filter(Boolean).join('  ')));
-      const field = make('input', 'field');
-      field.value = p.value;
+      const field = make('textarea', 'field');
+      field.value = oneLine(p.value);
+      // For browsers without field-sizing.
+      field.rows = field.value.length > 45 ? 4 : 1;
       field.autocomplete = 'off';
       field.spellcheck = false;
       if (p.lang) field.lang = p.lang;
-      field.addEventListener('input', () => typed(i, field.value));
+      field.addEventListener('input', () => {
+        const value = oneLine(field.value);
+        if (value !== field.value) {
+          const caret = oneLine(field.value.slice(0, field.selectionStart)).length;
+          field.value = value;
+          field.setSelectionRange(caret, caret);
+        }
+        typed(i, value);
+      });
       label.append(field);
       return label;
     });
@@ -1101,7 +1115,9 @@ function createPanel({ root, note, post, snapshot, textPlace, cascade, classes, 
     placeOver();
     const first = over.style.display === 'block' ? over : fix.querySelector('.field');
     first.focus({ preventScroll: true });
-    first.select();
+    // In a paragraph one word is changed more often than all of them.
+    if (lines(node) > 1) first.setSelectionRange(first.value.length, first.value.length);
+    else first.select();
   }
 
   // The app can redraw the element without anything scrolling.
@@ -1123,15 +1139,16 @@ function createPanel({ root, note, post, snapshot, textPlace, cascade, classes, 
 
   function typed(i, value) {
     editing.values = editing.together ? editing.values.map(() => value) : editing.values.map((v, j) => (j === i ? value : v));
-    if (i !== 0 || !editing.live) return;
     const field = fix.querySelector('.field');
-    if (field.value !== value) field.value = value;
+    if (i === 0 && field.value !== value) field.value = value;
+    moved(true);
+    if (i !== 0 || !editing.live) return;
     if (over.value !== value) over.value = value;
     // The app may have replaced the text while it was typed: the box still has it.
     if (node.isConnected) node.data = /^\s*/.exec(editing.old)[0] + value + /\s*$/.exec(editing.old)[0];
     placeOver();
   }
-  over.addEventListener('input', () => typed(0, over.value.replace(/\s*\n\s*/g, ' ')));
+  over.addEventListener('input', () => typed(0, oneLine(over.value)));
 
   function placeOver() {
     if (over.style.display !== 'block') return;
